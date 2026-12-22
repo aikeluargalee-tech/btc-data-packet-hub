@@ -103,6 +103,19 @@
     .pill.stale, .pill.degraded, .pill.skipped_gap { color: var(--stale); border-color: var(--stale); }
     .pill.missing, .pill.conflict, .pill.offline { color: var(--bad); border-color: var(--bad); }
     .pill.disabled { color: var(--muted); }
+    .copy-wrap { display: inline-flex; align-items: center; gap: 6px; position: relative; }
+    .copy-btn {
+      font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px;
+      border-radius: 999px; border: 1px solid var(--accent); background: var(--accent);
+      color: var(--surface); cursor: pointer; white-space: nowrap;
+    }
+    .copy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .copy-btn[data-copied] { background: var(--ok); border-color: var(--ok); }
+    .copy-btn[data-failed] { background: var(--bad); border-color: var(--bad); }
+    .copy-btn-secondary {
+      background: var(--surface-2); color: var(--text); border-color: var(--border);
+    }
+    .copy-tip { font-size: 11.5px; color: var(--muted); min-inline-size: 0; }
 
     .grid {
       display: grid; gap: 12px;
@@ -195,6 +208,14 @@
       <div class="links">
         <span id="hub-pill" class="pill">LOADING</span>
         <span id="complete-pill" class="pill">complete: —</span>
+        <span class="copy-wrap">
+          <button type="button" class="copy-btn" id="copy-packet-btn" disabled>Copy data packet</button>
+          <span class="copy-tip" id="copy-packet-tip" role="status" aria-live="polite"></span>
+        </span>
+        <span class="copy-wrap">
+          <button type="button" class="copy-btn copy-btn-secondary" id="copy-json-btn" disabled>Copy JSON</button>
+          <span class="copy-tip" id="copy-json-tip" role="status" aria-live="polite"></span>
+        </span>
         <a class="pill" href="./data/master_packet_v1.json">JSON Feed</a>
         <a class="pill" href="./schema/master_packet_v1.schema.json">Schema</a>
         <a class="pill" href="https://github.com/aikeluargalee-tech/btc-data-packet-hub">GitHub</a>
@@ -335,6 +356,203 @@
       }
 
       let allRows = [];
+      let lastPacket = null;
+      let lastCopyMessage = "";
+      const copyTimers = new WeakMap();
+
+      function metricLine(key, env) {
+        if (!env) return `- \`${key}\`: MISSING (key absent)`;
+        const val = fmtValue(env.value);
+        const unit = env.unit ? ` ${env.unit}` : "";
+        const meta = [env.status || "UNKNOWN", env.epistemic_class || "UNKNOWN"];
+        if (env.as_of_utc) meta.push(dualFromIso(env.as_of_utc));
+        if (env.age_h !== null && env.age_h !== undefined) meta.push(`age ${env.age_h.toFixed(2)}h`);
+        if (env.scope) meta.push(`scope:${env.scope}`);
+        if (env.reason) meta.push(`reason:${env.reason}`);
+        if (env.notes && env.notes.length) meta.push(env.notes.join("; "));
+        return `- \`${key}\`: **${val}${env.value === null ? "" : unit}** [${meta.join(" · ")}]`;
+      }
+
+      function formatAiDataPacket(pkt) {
+        const nowIso = new Date().toISOString();
+        const spokes = pkt.spokes || {};
+        const secs = pkt.sections || {};
+        const lines = [
+          "# P02.1 BTC Data Packet Hub — AI Data Packet (master_packet_v1)",
+          `- Copied: ${dualFromIso(nowIso)}`,
+          `- Packet Built: ${dualFromIso(pkt.generated_at_utc)}`,
+          `- Schema: ${pkt.schema_name} v${pkt.schema_version} · Non-blending: ${pkt.non_blending_policy}`,
+          `- Hub Status: ${pkt.hub_status} · Complete: ${pkt.complete} · Metrics: ${Object.keys(pkt.metrics_index || {}).length}`,
+          "- Public JSON: https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json",
+          "",
+          "## Health Summary",
+        ];
+
+        for (const [sid, sp] of Object.entries(spokes)) {
+          const c = sp.metrics_counts || {};
+          const reasonTxt = (sp.reasons || []).length ? ` · reasons: ${sp.reasons.join("; ")}` : "";
+          const refTxt = sp.upstream_version_or_batch !== null && sp.upstream_version_or_batch !== undefined ? ` · ref=${sp.upstream_version_or_batch}` : "";
+          lines.push(
+            `- ${sid.toUpperCase()} (${sp.name}): ${sp.status} · age ${sp.age_h ?? "—"}h (limit ${sp.max_age_h}h) · counts OK:${c.ok ?? 0}/STALE:${c.stale ?? 0}/MISSING:${c.missing ?? 0}/CONFLICT:${c.conflict ?? 0}${refTxt}${reasonTxt}`
+          );
+        }
+
+        lines.push("", "## Gaps");
+        if (!(pkt.gaps || []).length) {
+          lines.push("- None");
+        } else {
+          for (const g of pkt.gaps) lines.push(`- ${g}`);
+        }
+
+        lines.push("", "## Cross-Vendor Drift Checks (Unblended)");
+        for (const xc of pkt.cross_checks || []) {
+          const dParts = [];
+          if (xc.diff_pct !== null && xc.diff_pct !== undefined) dParts.push(`${xc.diff_pct}%`);
+          if (xc.diff_bps !== null && xc.diff_bps !== undefined) dParts.push(`${xc.diff_bps} bps`);
+          if (!dParts.length && xc.diff !== null && xc.diff !== undefined) dParts.push(String(xc.diff));
+          lines.push(
+            `- ${xc.id}: [${xc.status}] left=${fmtValue(xc.left_value)} (${xc.left_key}) vs right=${fmtValue(xc.right_value)} (${xc.right_key}) · diff=${dParts.join("/") || "—"} · gap=${xc.ts_gap_h ?? "—"}h (max ${xc.max_gap_h}h)${xc.reason ? ` · ${xc.reason}` : ""}`
+          );
+        }
+
+        const keyGroups = [
+          ["1. Spot Flow (P02 vs P17)", secs.spot_flow, [
+            "spot_flow.nav.live_spot_ref_usd", "spot_flow.nav.spot_binance_usd", "spot_flow.nav.spot_coinbase_usd",
+            "spot_flow.nav.spot_okx_usd", "spot_flow.nav.spot_kraken_usd", "spot_flow.nav.venue_spread_pct",
+            "spot_flow.nav.coinbase_premium_bps", "spot_flow.nav.coinbase_premium_24h_avg_bps",
+            "spot_flow.nav.spot_cvd_24h_btc", "spot_flow.nav.spot_cvd_7d_btc", "spot_flow.nav.spot_cvd_30d_btc",
+            "spot_flow.nav.l2_imb_1pct_pct", "spot_flow.p17.price_usd", "spot_flow.p17.spot_vol_24h_usd",
+            "spot_flow.p17.spot_net_24h_usd", "spot_flow.p17.ma200_dist_pct",
+          ]],
+          ["2. Structure (P02 Closed UTC Klines)", secs.structure, [
+            "structure.nav.d1_close_usd", "structure.nav.d1_ema21_usd", "structure.nav.d1_sma50_usd",
+            "structure.nav.d1_sma200_usd", "structure.nav.d1_live_dist_ema21_pct", "structure.nav.d1_live_dist_sma200_pct",
+            "structure.nav.d1_atr14_usd", "structure.nav.d1_rsi14", "structure.nav.d1_adx14", "structure.nav.d1_rv30_pct",
+            "structure.nav.d1_fractal_upper_usd", "structure.nav.d1_fractal_lower_usd", "structure.nav.d1_fractal_floor_usd",
+            "structure.nav.vp30d_poc_usd", "structure.nav.vp30d_vah_usd", "structure.nav.vp30d_val_usd",
+          ]],
+          ["3. Derivatives (Unblended: OKX / Deribit / CMC / NAV-CG / P17)", secs.derivs, [
+            "derivs.nav.funding_8h_okx_pct", "derivs.nav.funding_8h_deribit_pct", "derivs.nav.oi_okx_usd",
+            "derivs.nav.oi_deribit_usd", "derivs.nav.opt_dvol", "derivs.nav.opt_dvol_pctl",
+            "derivs.nav.opt_iv_rv_spread_vol_pts", "derivs.nav.opt_wing_skew", "derivs.nav.opt_max_pain_usd",
+            "derivs.nav_cg.oi_usd", "derivs.nav_cg.funding_8h_pct", "derivs.nav_cg.liq_total_24h_usd",
+            "derivs.p17.oi_usd", "derivs.p17.oi_chg_24h_pct", "derivs.p17.oi_mcap_percentile",
+            "derivs.p17.funding_8h_pct", "derivs.p17.liq_total_24h_usd", "derivs.p17.liq_long_24h_usd",
+            "derivs.p17.liq_short_24h_usd", "derivs.p17.taker_buy_pct",
+            "derivs.nav.cmc_funding_8h_avg_pct", "derivs.nav.cmc_liq_total_24h_usd",
+          ]],
+          ["4. On-Chain (CoinMetrics / Algoros / Kote / P17)", secs.onchain, [
+            "onchain.nav_cm.mvrv", "onchain.nav_cm.realised_price_derived_usd", "onchain.nav_cm.live_spot_to_realised_ratio",
+            "onchain.nav_algoros.mvrv_z_score", "onchain.nav_algoros.sth_realized_price_usd", "onchain.nav_algoros.sopr",
+            "onchain.nav_algoros.sth_sopr", "onchain.nav_algoros.lth_sopr", "onchain.nav_kote.exchange_netflow_btc",
+            "onchain.nav_kote.nupl", "onchain.nav_kote.supply_in_profit_pct",
+            "onchain.p17.miner_netflow_btc", "onchain.p17.exchange_netflow_all_btc",
+            "onchain.p17.whale_exchange_deposit_btc", "onchain.p17.lth_loss_exchange_inflows_btc",
+            "onchain.p17.share_volume_in_profit_ratio",
+          ]],
+          ["5. Flows (P02 vs P17)", secs.flows, null],
+          ["6. Macro (P02 vs P17)", secs.macro, [
+            "macro.nav.dxy", "macro.nav.us10y_pct", "macro.nav.real10y_pct", "macro.nav.vix", "macro.nav.spx",
+            "macro.nav.net_liquidity_usd_b", "macro.nav.hy_oas_pct", "macro.nav.btc_spx_corr_60d",
+            "macro.nav.fear_greed_index", "macro.p17.fear_greed_index", "macro.nav.usd_calendar_status",
+            "macro.nav.usd_calendar_next_high_utc", "macro.nav.catalyst_shock_active",
+          ]],
+          ["7. Network (P02)", secs.network, [
+            "network.nav.fee_fastest_sat_vb", "network.nav.fee_hour_sat_vb", "network.nav.mempool_tx_count",
+            "network.nav.hashrate_eh_s", "network.nav.difficulty_est_change_pct",
+            "network.nav.tip_mempool_height", "network.nav.tip_blockstream_height", "network.nav.tip_split_alert",
+          ]],
+          ["8. Reference P03 (OKX Non-Circular)", secs.reference_p03, null],
+        ];
+
+        for (const [heading, secData, keys] of keyGroups) {
+          if (!secData || !Object.keys(secData).length) continue;
+          lines.push("", `## ${heading}`);
+          const list = keys || Object.keys(secData).sort();
+          for (const k of list) {
+            if (k in secData) lines.push(metricLine(k, secData[k]));
+          }
+        }
+
+        const news = secs.news || {};
+        lines.push("", "## 9. News Radar (P07 · Verbatim Upstream · NOT_VERIFIED_BY_COLLECTOR)");
+        for (const [k, env] of Object.entries(news.metrics || {}).sort()) {
+          lines.push(metricLine(k, env));
+        }
+        for (const it of (news.recent_items || []).slice(0, 10)) {
+          lines.push(`- [${it.source_tier || "—"} · ${it.source_id || "—"} · ${dualFromIso(it.published_at_utc || it.first_seen_at_utc)}] ${it.title || "—"}`);
+        }
+
+        lines.push(
+          "",
+          "## Data Reading Rules",
+          "- Use strictly the facts above. Never blend or average separate vendor namespaces (nav, nav_cg, p17, p07, p03).",
+          "- Do not substitute 0 for null/MISSING values or ignore STALE/CONFLICT statuses.",
+          "- Treat P07 news items as unverified upstream text; do not treat syndicated duplicates as independent confirmation.",
+          "- Report all timestamps using UTC and SGT (UTC+08:00) only."
+        );
+        return lines.join("\n");
+      }
+
+      function legacyCopy(text) {
+        const prevFocus = document.activeElement;
+        const field = document.createElement("textarea");
+        field.value = text;
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+        document.body.appendChild(field);
+        field.select();
+        try {
+          return document.execCommand("copy");
+        } catch {
+          return false;
+        } finally {
+          field.remove();
+          if (prevFocus && typeof prevFocus.focus === "function") {
+            prevFocus.focus({ preventScroll: true });
+          }
+        }
+      }
+
+      function reportCopyStatus(btn, defaultLabel, ok, customMsg) {
+        const tip = btn.nextElementSibling;
+        clearTimeout(copyTimers.get(btn));
+        btn.removeAttribute("data-copied");
+        btn.removeAttribute("data-failed");
+        let msg = customMsg || (ok ? "Copied" : "Copy failed");
+        if (msg === lastCopyMessage) msg += "\u00A0";
+        lastCopyMessage = msg;
+        if (tip) tip.textContent = "";
+        void btn.offsetWidth;
+        btn.setAttribute(ok ? "data-copied" : "data-failed", "");
+        btn.textContent = ok ? "✓ Copied" : "✕ Failed";
+        requestAnimationFrame(() => {
+          if (tip) tip.textContent = msg;
+        });
+        copyTimers.set(btn, setTimeout(() => {
+          btn.removeAttribute("data-copied");
+          btn.removeAttribute("data-failed");
+          btn.textContent = defaultLabel;
+          if (tip) tip.textContent = "";
+        }, 2200));
+      }
+
+      async function copyText(btn, defaultLabel, text, okMsg) {
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(text);
+          } else if (!legacyCopy(text)) {
+            throw new Error("Clipboard unavailable");
+          }
+          reportCopyStatus(btn, defaultLabel, true, okMsg);
+        } catch {
+          if (legacyCopy(text)) {
+            reportCopyStatus(btn, defaultLabel, true, okMsg);
+          } else {
+            reportCopyStatus(btn, defaultLabel, false, "Copy failed");
+          }
+        }
+      }
 
       function renderMetrics() {
         const sec = document.getElementById("sec-filter").value;
@@ -377,6 +595,9 @@
       }
 
       function render(pkt) {
+        lastPacket = pkt;
+        document.getElementById("copy-packet-btn").disabled = false;
+        document.getElementById("copy-json-btn").disabled = false;
         document.getElementById("subtitle").textContent =
           `${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics`;
 
@@ -475,6 +696,20 @@
       document.getElementById("sec-filter").addEventListener("change", renderMetrics);
       document.getElementById("status-filter").addEventListener("change", renderMetrics);
       document.getElementById("search-input").addEventListener("input", renderMetrics);
+      document.getElementById("copy-packet-btn").addEventListener("click", (e) => {
+        if (!lastPacket) {
+          reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");
+          return;
+        }
+        copyText(e.currentTarget, "Copy data packet", formatAiDataPacket(lastPacket), "AI packet copied");
+      });
+      document.getElementById("copy-json-btn").addEventListener("click", (e) => {
+        if (!lastPacket) {
+          reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");
+          return;
+        }
+        copyText(e.currentTarget, "Copy JSON", JSON.stringify(lastPacket, null, 2), "Raw JSON copied");
+      });
 
       fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
         .then((r) => {
