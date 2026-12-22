@@ -1,0 +1,49 @@
+name: build master packet
+
+on:
+  schedule:
+    # Hourly at :41 UTC — staggered after P02 (:11), P17 (:17), P07 (:07/:22/:37), P19 (:28), P20 (:34)
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: master-packet-v1
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package and pytest
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run unit tests (fail-closed, non-blending, neutrality, UTC/SGT)
+        run: python -m pytest -v
+
+      - name: Build master_packet_v1.json from public upstream feeds
+        run: python -m btc_packet_hub build --out data/master_packet_v1.json
+
+      - name: Validate generated packet
+        run: python -m btc_packet_hub validate data/master_packet_v1.json
+
+      - name: Commit packet if changed
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/master_packet_v1.json
+          if git diff --cached --quiet; then
+            echo "no change"
+          else
+            git commit -m "packet $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi

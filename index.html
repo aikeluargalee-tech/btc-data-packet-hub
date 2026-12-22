@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>P02.1 · BTC Data Packet Hub (master_packet_v1)</title>
+  <style>
+    :root {
+      --bg-l: #f6f7f9;
+      --bg-d: #0d1117;
+      --surface-l: #ffffff;
+      --surface-d: #161b22;
+      --surface-2-l: #eef1f5;
+      --surface-2-d: #1f2630;
+      --border-l: #d0d7de;
+      --border-d: #30363d;
+      --text-l: #1f2328;
+      --text-d: #e6edf3;
+      --muted-l: #57606a;
+      --muted-d: #8b949e;
+      --ok-l: #1a7f37;
+      --ok-d: #3fb950;
+      --stale-l: #9a6700;
+      --stale-d: #d29922;
+      --bad-l: #cf222e;
+      --bad-d: #f85149;
+      --accent-l: #0969da;
+      --accent-d: #58a6ff;
+
+      --bg: var(--bg-l);
+      --surface: var(--surface-l);
+      --surface-2: var(--surface-2-l);
+      --border: var(--border-l);
+      --text: var(--text-l);
+      --muted: var(--muted-l);
+      --ok: var(--ok-l);
+      --stale: var(--stale-l);
+      --bad: var(--bad-l);
+      --accent: var(--accent-l);
+
+      color-scheme: light dark;
+      accent-color: var(--accent);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-d);
+        --surface: var(--surface-d);
+        --surface-2: var(--surface-2-d);
+        --border: var(--border-d);
+        --text: var(--text-d);
+        --muted: var(--muted-d);
+        --ok: var(--ok-d);
+        --stale: var(--stale-d);
+        --bad: var(--bad-d);
+        --accent: var(--accent-d);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-l), var(--bg-d));
+        --surface: light-dark(var(--surface-l), var(--surface-d));
+        --surface-2: light-dark(var(--surface-2-l), var(--surface-2-d));
+        --border: light-dark(var(--border-l), var(--border-d));
+        --text: light-dark(var(--text-l), var(--text-d));
+        --muted: light-dark(var(--muted-l), var(--muted-d));
+        --ok: light-dark(var(--ok-l), var(--ok-d));
+        --stale: light-dark(var(--stale-l), var(--stale-d));
+        --bad: light-dark(var(--bad-l), var(--bad-d));
+        --accent: light-dark(var(--accent-l), var(--accent-d));
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover, a:focus-visible { text-decoration: underline; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .page { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+    h2 { margin: 24px 0 10px; font-size: 15px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .links { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border);
+      background: var(--surface-2); white-space: nowrap;
+    }
+    .pill.ok { color: var(--ok); border-color: var(--ok); }
+    .pill.stale, .pill.degraded, .pill.skipped_gap { color: var(--stale); border-color: var(--stale); }
+    .pill.missing, .pill.conflict, .pill.offline { color: var(--bad); border-color: var(--bad); }
+    .pill.disabled { color: var(--muted); }
+
+    .grid {
+      display: grid; gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px 14px;
+    }
+    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .card-title { font-weight: 600; }
+    .card-meta { color: var(--muted); font-size: 12px; }
+    .counts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 12px; }
+
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center;
+    }
+    .controls label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .controls select, .controls input[type="search"] {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 8px; font-size: 13px;
+    }
+    .controls input[type="search"] { min-width: 220px; }
+
+    .table-wrapper {
+      overflow: auto; max-inline-size: 100%; max-block-size: min(560px, 75vh);
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      container-type: inline-size;
+    }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+    caption { text-align: left; padding: 8px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
+    thead { position: sticky; inset-block-start: 0; z-index: 2; }
+    thead th {
+      background: var(--surface-2); text-align: left; padding: 8px 10px;
+      border-bottom: 1px solid var(--border); font-weight: 600; white-space: nowrap;
+    }
+    tbody td, tbody th {
+      padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top;
+    }
+    tbody th {
+      position: sticky; inset-inline-start: 0; z-index: 1;
+      background: var(--surface); text-align: left; font-weight: 500;
+    }
+    tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    @container (width < 680px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
+      tbody th { position: sticky; inset-block-start: 0; z-index: 2; background: var(--surface-2); font-weight: 600; }
+      td { border-bottom: 0; padding: 3px 10px; }
+      .metrics-table {
+        --l2: "Value"; --l3: "Unit"; --l4: "Status"; --l5: "Epistemic"; --l6: "As of (UTC / SGT)"; --l7: "Age (h)"; --l8: "Source / Notes";
+      }
+      .metrics-table td:nth-child(2)::before { content: var(--l2) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(3)::before { content: var(--l3) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(4)::before { content: var(--l4) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(5)::before { content: var(--l5) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(6)::before { content: var(--l6) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(7)::before { content: var(--l7) ": "; color: var(--muted); }
+      .metrics-table td:nth-child(8)::before { content: var(--l8) ": "; color: var(--muted); }
+      .xc-table {
+        --l2: "Left"; --l3: "Right"; --l4: "Diff"; --l5: "Gap (h)"; --l6: "Status";
+      }
+      .xc-table td:nth-child(2)::before { content: var(--l2) ": "; color: var(--muted); }
+      .xc-table td:nth-child(3)::before { content: var(--l3) ": "; color: var(--muted); }
+      .xc-table td:nth-child(4)::before { content: var(--l4) ": "; color: var(--muted); }
+      .xc-table td:nth-child(5)::before { content: var(--l5) ": "; color: var(--muted); }
+      .xc-table td:nth-child(6)::before { content: var(--l6) ": "; color: var(--muted); }
+    }
+
+    .error-box {
+      border: 1px solid var(--bad); color: var(--bad); background: var(--surface);
+      padding: 12px 14px; border-radius: 8px;
+    }
+    footer {
+      margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div>
+        <h1>P02.1 · BTC Data Packet Hub</h1>
+        <div class="sub" id="subtitle">Loading master_packet_v1.json…</div>
+      </div>
+      <div class="links">
+        <span id="hub-pill" class="pill">LOADING</span>
+        <span id="complete-pill" class="pill">complete: —</span>
+        <a class="pill" href="./data/master_packet_v1.json">JSON Feed</a>
+        <a class="pill" href="./schema/master_packet_v1.schema.json">Schema</a>
+        <a class="pill" href="https://github.com/aikeluargalee-tech/btc-data-packet-hub">GitHub</a>
+      </div>
+    </header>
+
+    <div id="error-host"></div>
+
+    <section aria-labelledby="spokes-heading">
+      <h2 id="spokes-heading">Spoke Health (Fail-Closed &amp; Unblended)</h2>
+      <div class="grid" id="spokes-grid"></div>
+    </section>
+
+    <section aria-labelledby="xc-heading">
+      <h2 id="xc-heading">Cross-Vendor Drift Checks (Never Averaged)</h2>
+      <div tabindex="0" role="region" aria-labelledby="xc-caption" class="table-wrapper">
+        <table class="xc-table">
+          <caption id="xc-caption">Timing-gated cross-checks comparing matching scopes only</caption>
+          <thead>
+            <tr>
+              <th>Check ID</th>
+              <th>Left Value</th>
+              <th>Right Value</th>
+              <th>Diff</th>
+              <th>Time Gap</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="xc-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="metrics-heading">
+      <h2 id="metrics-heading">Normalized Metrics Explorer</h2>
+      <div class="controls">
+        <label>Section
+          <select id="sec-filter"><option value="">All sections</option></select>
+        </label>
+        <label>Status
+          <select id="status-filter">
+            <option value="">All</option>
+            <option value="OK">OK</option>
+            <option value="STALE">STALE</option>
+            <option value="MISSING">MISSING</option>
+            <option value="CONFLICT">CONFLICT</option>
+          </select>
+        </label>
+        <label>Search
+          <input id="search-input" type="search" placeholder="key, source, scope…">
+        </label>
+        <span class="card-meta" id="match-count"></span>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="metrics-caption" class="table-wrapper">
+        <table class="metrics-table">
+          <caption id="metrics-caption">Canonical master_packet_v1 envelopes (all timestamps in UTC and SGT, UTC+08:00)</caption>
+          <thead>
+            <tr>
+              <th>Metric Key</th>
+              <th>Value</th>
+              <th>Unit</th>
+              <th>Status</th>
+              <th>Epistemic</th>
+              <th>As of (UTC / SGT)</th>
+              <th>Age (h)</th>
+              <th>Source / Notes</th>
+            </tr>
+          </thead>
+          <tbody id="metrics-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="news-heading">
+      <h2 id="news-heading">P07 News Radar (Verbatim Upstream · NOT_VERIFIED_BY_COLLECTOR)</h2>
+      <div tabindex="0" role="region" aria-labelledby="news-caption" class="table-wrapper">
+        <table>
+          <caption id="news-caption">Recent past items separated from future-dated scheduled notices</caption>
+          <thead>
+            <tr>
+              <th>Published (UTC / SGT)</th>
+              <th>Tier</th>
+              <th>Source</th>
+              <th>Title (verbatim upstream)</th>
+            </tr>
+          </thead>
+          <tbody id="news-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      Read-only factual telemetry layer — strict non-blending, fail-closed missingness, zero judgement labels.
+      All timestamps pinned to <strong>UTC</strong> and <strong>SGT (UTC+08:00)</strong>.
+      Browser check clock: <span class="mono" id="clock-dual">—</span>.
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const fmtUtc = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+      });
+      const fmtSgt = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+      });
+
+      function dualFromIso(isoUtc) {
+        if (!isoUtc) return "—";
+        const d = new Date(isoUtc);
+        if (Number.isNaN(d.getTime())) return isoUtc;
+        return `${fmtUtc.format(d)} UTC / ${fmtSgt.format(d)} SGT`;
+      }
+
+      document.getElementById("clock-dual").textContent = dualFromIso(new Date().toISOString());
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function statusPill(status) {
+        const s = String(status || "UNKNOWN").toUpperCase();
+        return el("span", `pill ${s.toLowerCase()}`, s);
+      }
+
+      function fmtValue(v) {
+        if (v === null || v === undefined) return "null";
+        if (Array.isArray(v)) return v.length ? v.join(", ") : "[]";
+        if (typeof v === "number") {
+          return Math.abs(v) >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v);
+        }
+        return String(v);
+      }
+
+      let allRows = [];
+
+      function renderMetrics() {
+        const sec = document.getElementById("sec-filter").value;
+        const st = document.getElementById("status-filter").value;
+        const q = document.getElementById("search-input").value.trim().toLowerCase();
+        const body = document.getElementById("metrics-body");
+        body.textContent = "";
+
+        const filtered = allRows.filter((r) => {
+          if (sec && r.section !== sec) return false;
+          if (st && r.env.status !== st) return false;
+          if (q) {
+            const hay = `${r.key} ${r.env.source || ""} ${r.env.scope || ""} ${(r.env.notes || []).join(" ")} ${r.env.reason || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        document.getElementById("match-count").textContent = `${filtered.length} / ${allRows.length} metrics`;
+        const frag = document.createDocumentFragment();
+        for (const r of filtered) {
+          const tr = document.createElement("tr");
+          tr.appendChild(el("th", "mono", r.key));
+          tr.appendChild(el("td", "mono num", fmtValue(r.env.value)));
+          tr.appendChild(el("td", "mono", r.env.unit || "—"));
+          const stTd = document.createElement("td");
+          stTd.appendChild(statusPill(r.env.status));
+          tr.appendChild(stTd);
+          tr.appendChild(el("td", "mono", r.env.epistemic_class || "—"));
+          tr.appendChild(el("td", "mono num", dualFromIso(r.env.as_of_utc)));
+          tr.appendChild(el("td", "mono num", r.env.age_h === null || r.env.age_h === undefined ? "—" : r.env.age_h.toFixed(2)));
+          const extra = [r.env.source || ""];
+          if (r.env.scope) extra.push(`scope:${r.env.scope}`);
+          if (r.env.reason) extra.push(`reason:${r.env.reason}`);
+          if (r.env.notes && r.env.notes.length) extra.push(r.env.notes.join("; "));
+          tr.appendChild(el("td", "card-meta", extra.filter(Boolean).join(" · ")));
+          frag.appendChild(tr);
+        }
+        body.appendChild(frag);
+      }
+
+      function render(pkt) {
+        document.getElementById("subtitle").textContent =
+          `${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics`;
+
+        const hp = document.getElementById("hub-pill");
+        hp.textContent = pkt.hub_status;
+        hp.className = `pill ${String(pkt.hub_status || "").toLowerCase()}`;
+        const cp = document.getElementById("complete-pill");
+        cp.textContent = `complete: ${pkt.complete}`;
+        cp.className = `pill ${pkt.complete ? "ok" : "stale"}`;
+
+        const grid = document.getElementById("spokes-grid");
+        grid.textContent = "";
+        for (const [sid, sp] of Object.entries(pkt.spokes || {})) {
+          const card = el("div", "card");
+          const head = el("div", "card-head");
+          head.appendChild(el("span", "card-title", `${sid.toUpperCase()} · ${sp.name}`));
+          head.appendChild(statusPill(sp.status));
+          card.appendChild(head);
+          card.appendChild(el("div", "card-meta mono", `built: ${dualFromIso(sp.built_at_utc)}`));
+          card.appendChild(el("div", "card-meta mono",
+            `age: ${sp.age_h ?? "—"}h / max ${sp.max_age_h}h · ref: ${sp.upstream_version_or_batch ?? "—"}`));
+          const c = sp.metrics_counts || {};
+          const counts = el("div", "counts mono");
+          counts.appendChild(el("span", "", `OK:${c.ok ?? 0}`));
+          counts.appendChild(el("span", "", `STALE:${c.stale ?? 0}`));
+          counts.appendChild(el("span", "", `MISSING:${c.missing ?? 0}`));
+          counts.appendChild(el("span", "", `CONFLICT:${c.conflict ?? 0}`));
+          card.appendChild(counts);
+          if (sp.reasons && sp.reasons.length) {
+            card.appendChild(el("div", "card-meta", `reasons: ${sp.reasons.join("; ")}`));
+          }
+          grid.appendChild(card);
+        }
+
+        const xcBody = document.getElementById("xc-body");
+        xcBody.textContent = "";
+        for (const xc of pkt.cross_checks || []) {
+          const tr = document.createElement("tr");
+          tr.appendChild(el("th", "mono", xc.id));
+          tr.appendChild(el("td", "mono num", `${fmtValue(xc.left_value)} (${xc.left_key.split(".").slice(1, 2)})`));
+          tr.appendChild(el("td", "mono num", `${fmtValue(xc.right_value)} (${xc.right_key.split(".").slice(1, 2)})`));
+          const diffParts = [];
+          if (xc.diff_pct !== null && xc.diff_pct !== undefined) diffParts.push(`${xc.diff_pct}%`);
+          if (xc.diff_bps !== null && xc.diff_bps !== undefined) diffParts.push(`${xc.diff_bps} bps`);
+          if (!diffParts.length && xc.diff !== null && xc.diff !== undefined) diffParts.push(String(xc.diff));
+          tr.appendChild(el("td", "mono num", diffParts.join(" / ") || "—"));
+          tr.appendChild(el("td", "mono num", xc.ts_gap_h === null ? "—" : `${xc.ts_gap_h}h / ${xc.max_gap_h}h`));
+          const stTd = document.createElement("td");
+          stTd.appendChild(statusPill(xc.status));
+          if (xc.reason) stTd.appendChild(el("span", "card-meta", ` ${xc.reason}`));
+          tr.appendChild(stTd);
+          xcBody.appendChild(tr);
+        }
+
+        const secSel = document.getElementById("sec-filter");
+        allRows = [];
+        for (const [secName, secData] of Object.entries(pkt.sections || {})) {
+          const opt = el("option", "", secName);
+          opt.value = secName;
+          secSel.appendChild(opt);
+          const mMap = secName === "news" ? (secData.metrics || {}) : secData;
+          for (const [key, env] of Object.entries(mMap || {})) {
+            allRows.push({ section: secName, key, env });
+          }
+        }
+        allRows.sort((a, b) => a.key.localeCompare(b.key));
+        renderMetrics();
+
+        const newsBody = document.getElementById("news-body");
+        newsBody.textContent = "";
+        const news = (pkt.sections && pkt.sections.news) || {};
+        const rows = [
+          ...(news.recent_items || []).map((x) => ({ ...x, _kind: "recent" })),
+          ...(news.scheduled_future_items || []).map((x) => ({ ...x, _kind: "future_scheduled" }))
+        ];
+        for (const it of rows.slice(0, 30)) {
+          const tr = document.createElement("tr");
+          tr.appendChild(el("td", "mono num", dualFromIso(it.published_at_utc || it.first_seen_at_utc)));
+          tr.appendChild(el("td", "mono", `${it.source_tier || "—"} (${it._kind})`));
+          tr.appendChild(el("td", "mono", it.source_id || "—"));
+          const td = document.createElement("td");
+          if (it.canonical_url && /^https?:\/\//i.test(it.canonical_url)) {
+            const a = el("a", "", it.title || it.canonical_url);
+            a.href = it.canonical_url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            td.appendChild(a);
+          } else {
+            td.textContent = it.title || "—";
+          }
+          tr.appendChild(td);
+          newsBody.appendChild(tr);
+        }
+      }
+
+      document.getElementById("sec-filter").addEventListener("change", renderMetrics);
+      document.getElementById("status-filter").addEventListener("change", renderMetrics);
+      document.getElementById("search-input").addEventListener("input", renderMetrics);
+
+      fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
+        .then(render)
+        .catch((err) => {
+          const box = el("div", "error-box", `Failed to load data/master_packet_v1.json: ${err.message}`);
+          document.getElementById("error-host").appendChild(box);
+          document.getElementById("subtitle").textContent = "Data feed unavailable";
+        });
+    })();
+  </script>
+</body>
+</html>

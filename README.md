@@ -1,5 +1,10 @@
 # P02.1 — BTC Data Packet Hub & MCP (`master_packet_v1`)
 
+- **Repository:** https://github.com/aikeluargalee-tech/btc-data-packet-hub
+- **GitHub Pages Viewer:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/
+- **Public JSON Feed:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json
+- **Schedule:** Hourly GitHub Actions build at `:41 UTC` (`cron: "41 * * * *"`), staggered after upstream spokes.
+
 Thin, read-only, pure-stdlib normalizer and optional read-only `stdio` MCP facade unifying:
 - **P02** (`BTC-AI-Navigator` — `metrics.json`)
 - **P17** (`btc-coinglass-snapshot` — `data/latest.json`)
