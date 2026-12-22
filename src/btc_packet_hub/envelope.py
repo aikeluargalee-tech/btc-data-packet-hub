@@ -43,6 +43,19 @@ def sanitize_value(value: Any) -> Any:
     return None
 
 
+def check_bounds(value: Any, bounds: tuple[float | None, float | None] | None) -> str | None:
+    """Return conflict reason if numeric value falls outside closed [lo, hi] domain bounds."""
+    if bounds is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    lo, hi = bounds
+    v = float(value)
+    if lo is not None and v < lo:
+        return f"value_below_min_{lo}"
+    if hi is not None and v > hi:
+        return f"value_above_max_{hi}"
+    return None
+
+
 def make_metric(
     *,
     value: Any,
@@ -58,6 +71,7 @@ def make_metric(
     spoke_stale: bool = False,
     missing_reason: str | None = None,
     conflict_reason: str | None = None,
+    bounds: tuple[float | None, float | None] | None = None,
     notes: list[str] | None = None,
     verbatim_upstream_text: bool = False,
 ) -> dict[str, Any]:
@@ -73,9 +87,13 @@ def make_metric(
     reason: str | None = None
 
     # Fail-closed precedence: CONFLICT -> MISSING -> STALE -> OK
+    bound_err = check_bounds(clean_val, bounds) if conflict_reason is None else None
     if conflict_reason:
         status = "CONFLICT"
         reason = conflict_reason
+    elif bound_err:
+        status = "CONFLICT"
+        reason = bound_err
     elif as_of_ts is not None and as_of_ts > now_ts + future_skew_s:
         status = "CONFLICT"
         reason = "timestamp_in_future"
@@ -138,6 +156,7 @@ def make_spoke_health(
     upstream_version_or_batch: str | int | None = None,
     upstream_complete: bool | None = None,
     upstream_gaps: list[str] | None = None,
+    payload_sha256: str | None = None,
     metrics_counts: dict[str, int] | None = None,
     reasons: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -159,6 +178,7 @@ def make_spoke_health(
         "max_age_h": max_age_h,
         "upstream_complete": upstream_complete,
         "upstream_gaps": list(upstream_gaps or []),
+        "payload_sha256": payload_sha256,
         "metrics_counts": dict(metrics_counts or {"ok": 0, "stale": 0, "missing": 0, "conflict": 0}),
         "reasons": list(reasons or []),
     }

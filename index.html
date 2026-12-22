@@ -379,17 +379,22 @@
         const spokes = pkt.spokes || {};
         const secs = pkt.sections || {};
         const packTxt = pkt.pack_no !== null && pkt.pack_no !== undefined ? `#${pkt.pack_no}` : "—";
+        const totalMetrics = Object.keys(pkt.metrics_index || {}).length;
+        const hashShort = pkt.content_hash ? pkt.content_hash.slice(0, 19) : "—";
         const lines = [
           `# P02.1 BTC Data Packet Hub — Pack ${packTxt} (master_packet_v1)`,
-          `- Pack: ${packTxt}`,
+          `- Pack: ${packTxt} · upstream_unchanged=${Boolean(pkt.upstream_unchanged)} · content_hash=${hashShort}`,
           `- Copied: ${dualFromIso(nowIso)}`,
           `- Packet Built: ${dualFromIso(pkt.generated_at_utc)}`,
+          `- Last Data Change: ${dualFromIso(pkt.last_data_change_utc)}`,
           `- Schema: ${pkt.schema_name} v${pkt.schema_version} · Non-blending: ${pkt.non_blending_policy}`,
-          `- Hub Status: ${pkt.hub_status} · Complete: ${pkt.complete} · Metrics: ${Object.keys(pkt.metrics_index || {}).length}`,
+          `- Hub Status: ${pkt.hub_status} · Complete: ${pkt.complete} · Total Metrics: ${totalMetrics}`,
+          "__CURATED_LINE__",
           "- Public JSON: https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json",
           "",
           "## Health Summary",
         ];
+        let includedCount = 0;
 
         for (const [sid, sp] of Object.entries(spokes)) {
           const c = sp.metrics_counts || {};
@@ -473,7 +478,10 @@
           lines.push("", `## ${heading}`);
           const list = keys || Object.keys(secData).sort();
           for (const k of list) {
-            if (k in secData) lines.push(metricLine(k, secData[k]));
+            if (k in secData) {
+              lines.push(metricLine(k, secData[k]));
+              includedCount += 1;
+            }
           }
         }
 
@@ -481,6 +489,11 @@
         lines.push("", "## 9. News Radar (P07 · Verbatim Upstream · NOT_VERIFIED_BY_COLLECTOR)");
         for (const [k, env] of Object.entries(news.metrics || {}).sort()) {
           lines.push(metricLine(k, env));
+          includedCount += 1;
+        }
+        const curatedIdx = lines.indexOf("__CURATED_LINE__");
+        if (curatedIdx >= 0) {
+          lines[curatedIdx] = `- Coverage: curated summary showing ${includedCount} of ${totalMetrics} normalized metrics (use Copy JSON or JSON Feed for all ${totalMetrics}).`;
         }
         for (const it of (news.recent_items || []).slice(0, 10)) {
           lines.push(`- [${it.source_tier || "—"} · ${it.source_id || "—"} · ${dualFromIso(it.published_at_utc || it.first_seen_at_utc)}] ${it.title || "—"}`);
@@ -603,8 +616,10 @@
         document.getElementById("copy-json-btn").disabled = false;
         const packLabel = pkt.pack_no !== null && pkt.pack_no !== undefined ? `Pack #${pkt.pack_no}` : "Pack #—";
         document.getElementById("pack-pill").textContent = packLabel;
+        const hashShort = pkt.content_hash ? pkt.content_hash.slice(0, 19) : "—";
+        const changeTag = pkt.upstream_unchanged ? "unchanged" : "updated";
         document.getElementById("subtitle").textContent =
-          `${packLabel} · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics`;
+          `${packLabel} (${changeTag}) · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics · ${hashShort}`;
 
         const hp = document.getElementById("hub-pill");
         hp.textContent = pkt.hub_status;

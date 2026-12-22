@@ -13,7 +13,7 @@ from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
 from btc_packet_hub.envelope import VALID_EPISTEMIC, VALID_STATUSES
 from btc_packet_hub.fetcher import read_json_file, write_json_atomic
 from btc_packet_hub.neutrality import scan_packet_neutrality
-from btc_packet_hub.normalize import fetch_and_build, next_pack_no
+from btc_packet_hub.normalize import fetch_and_build
 
 _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SGT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
@@ -28,6 +28,15 @@ def validate_packet(packet: dict[str, Any]) -> list[str]:
     pno = packet.get("pack_no")
     if isinstance(pno, bool) or not isinstance(pno, int) or pno < 1:
         errs.append(f"pack_no must be integer >= 1, got {pno!r}")
+    ch = str(packet.get("content_hash") or "")
+    if not re.match(r"^sha256:[0-9a-f]{64}$", ch):
+        errs.append(f"invalid content_hash: {ch!r}")
+    if not isinstance(packet.get("upstream_unchanged"), bool):
+        errs.append("upstream_unchanged must be boolean")
+    if not _UTC_RE.match(str(packet.get("last_data_change_utc") or "")):
+        errs.append("invalid last_data_change_utc format")
+    if not _SGT_RE.match(str(packet.get("last_data_change_sgt") or "")):
+        errs.append("invalid last_data_change_sgt format")
     if not _UTC_RE.match(str(packet.get("generated_at_utc") or "")):
         errs.append("invalid generated_at_utc format")
     if not _SGT_RE.match(str(packet.get("generated_at_sgt") or "")):
@@ -89,16 +98,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "build":
         out_path = Path(args.out)
-        pack_no = next_pack_no(out_path)
         packet = fetch_and_build(
             include_p03=not args.no_p03,
             offline_dir=Path(args.offline_dir) if args.offline_dir else None,
-            pack_no=pack_no,
+            existing_out_path=out_path,
         )
         write_json_atomic(out_path, packet)
         sp = packet["spokes"]
         print(
-            f"Wrote {out_path} | pack=#{packet['pack_no']} | {packet['generated_display']} | "
+            f"Wrote {out_path} | pack=#{packet['pack_no']} unchanged={packet['upstream_unchanged']} | "
+            f"hash={packet['content_hash'][:19]} | {packet['generated_display']} | "
             f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | "
             f"P02={sp['p02']['status']} P17={sp['p17']['status']} P07={sp['p07']['status']} P03={sp['p03']['status']}"
         )

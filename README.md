@@ -14,7 +14,8 @@ Thin, read-only, pure-stdlib normalizer and optional read-only `stdio` MCP facad
 ## Non-Negotiable Rules
 - **Zero upstream edits:** never modifies P02, P17, P07, or P03; never re-scrapes exchanges or stores API keys.
 - **Strict non-blending:** vendors stay in separate namespaces (`nav`, `nav_cg`, `p17`, `p07`, `p03`); drift is checked only when scopes match and timestamps align.
-- **Fail-closed:** missing values are `null` (`MISSING`), never `0`. Healthy spokes still return `OK` if another spoke fails.
+- **Fail-closed:** missing values are `null` (`MISSING`), out-of-bounds values are `CONFLICT`, and healthy spokes still return `OK` if another spoke fails.
+- **Content hash & `pack_no`:** `content_hash` (`sha256:...`) hashes normalized data excluding volatile clocks (`generated_at_*`, `age_h`). `pack_no` increments only when `content_hash` changes (`upstream_unchanged: false`).
 - **Zero judgement words:** pure factual telemetry only (`bullish`, `bearish`, `buy`, `sell`, `verdict`, `long_buildup`, etc. excluded).
 - **Timezone policy:** all timestamps use **UTC** and **SGT (`UTC+08:00`)** only.
 
