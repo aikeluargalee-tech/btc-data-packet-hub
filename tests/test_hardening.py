@@ -105,3 +105,46 @@ def test_domain_bounds_mark_corrupt_values_conflict(clone_raw: dict) -> None:
     assert pkt["sections"]["onchain"]["onchain.nav_algoros.sopr"]["status"] == "CONFLICT"
     assert pkt["sections"]["derivs"]["derivs.p17.funding_8h_pct"]["status"] == "CONFLICT"
     assert pkt["sections"]["spot_flow"]["spot_flow.p17.price_usd"]["status"] == "CONFLICT"
+
+
+def test_closed_1d_open_stamp_not_falsely_stale(clone_raw: dict) -> None:
+    # Closed 2026-12-21 bar (opened 2026-12-21 00:00Z, closed 2026-12-22 00:00Z)
+    # checked at 2026-12-22 09:42Z (33.7h since open, 9.7h since close) must be OK.
+    d1_open = int(clone_raw["p02"]["structure"]["d1"]["ts"])
+    pkt_ok = build_master_packet(
+        p02_payload=clone_raw["p02"],
+        now_ts=d1_open + 33.7 * 3600,
+        include_p03=False,
+    )
+    assert pkt_ok["sections"]["structure"]["structure.nav.d1_close_usd"]["status"] == "OK"
+
+    pkt_stale = build_master_packet(
+        p02_payload=clone_raw["p02"],
+        now_ts=d1_open + 55.0 * 3600,
+        include_p03=False,
+    )
+    assert pkt_stale["sections"]["structure"]["structure.nav.d1_close_usd"]["status"] == "STALE"
+
+
+def test_p03_anchor_uses_confirmation_ts_and_preserves_anchor_date(clone_raw: dict) -> None:
+    # Historical pivot date 2026-12-05 stays OK when closed 1D confirmation bar is fresh.
+    pkt = build_master_packet(
+        p03_pack=clone_raw["p03_pack"],
+        p03_metrics=clone_raw["p03_metrics"],
+        now_ts=1797932579.0,  # 2026-12-22 09:42:59Z
+    )
+    anc = pkt["sections"]["reference_p03"]["reference_p03.p03.anchor_invalidation_usd"]
+    assert anc["status"] == "OK"
+    assert any(n.startswith("anchor_date:") for n in anc["notes"])
+
+
+def test_metric_conflict_downgrades_spoke_status(clone_raw: dict) -> None:
+    clone_raw["p17"]["snapshot"]["market_cap"] = -1.0
+    pkt = build_master_packet(
+        p17_payload=clone_raw["p17"],
+        now_ts=1797912000.0,
+        include_p03=False,
+    )
+    assert pkt["sections"]["spot_flow"]["spot_flow.p17.market_cap_usd"]["status"] == "CONFLICT"
+    assert pkt["spokes"]["p17"]["status"] == "DEGRADED"
+    assert any(r.startswith("metric_conflicts:") for r in pkt["spokes"]["p17"]["reasons"])

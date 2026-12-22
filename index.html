@@ -589,6 +589,13 @@
 
         document.getElementById("match-count").textContent = `${filtered.length} / ${allRows.length} metrics`;
         const frag = document.createDocumentFragment();
+        if (!filtered.length) {
+          const tr = document.createElement("tr");
+          const td = el("td", "card-meta", "No metrics match the current filter.");
+          td.colSpan = 8;
+          tr.appendChild(td);
+          frag.appendChild(tr);
+        }
         for (const r of filtered) {
           const tr = document.createElement("tr");
           tr.appendChild(el("th", "mono", r.key));
@@ -693,6 +700,13 @@
           ...(news.recent_items || []).map((x) => ({ ...x, _kind: "recent" })),
           ...(news.scheduled_future_items || []).map((x) => ({ ...x, _kind: "future_scheduled" }))
         ];
+        if (!rows.length) {
+          const tr = document.createElement("tr");
+          const td = el("td", "card-meta", "No news items available (P07 may be offline or empty).");
+          td.colSpan = 4;
+          tr.appendChild(td);
+          newsBody.appendChild(tr);
+        }
         for (const it of rows.slice(0, 30)) {
           const tr = document.createElement("tr");
           tr.appendChild(el("td", "mono num", dualFromIso(it.published_at_utc || it.first_seen_at_utc)));

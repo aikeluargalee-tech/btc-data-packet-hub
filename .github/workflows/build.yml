@@ -45,5 +45,5 @@ jobs:
             echo "no change"
           else
             git commit -m "packet $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push
+            git push || { git pull --rebase origin "${GITHUB_REF_NAME}" && git push || { git rebase --abort 2>/dev/null || true; exit 1; }; }
           fi

@@ -146,13 +146,14 @@ def normalize_p03(
 
     for anchor_name in ("resistance", "support", "invalidation"):
         anc = anchors.get(anchor_name) if isinstance(anchors.get(anchor_name), dict) else {}
+        # Use d1_ts (when anchor was last confirmed on closed 1D bar), not historical pivot date.
         put(
             f"reference_p03.p03.anchor_{anchor_name}_usd",
             num_or_none(anc.get("price")),
             "USD",
             f"pack.anchors.{anchor_name}.price",
             "OBSERVED",
-            parse_iso_utc(anc.get("date")) or d1_ts,
+            d1_ts or parse_iso_utc(anc.get("date")),
             "closed_1d",
             notes=([f"anchor_date:{anc['date']}"] if isinstance(anc.get("date"), str) else None),
         )

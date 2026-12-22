@@ -59,9 +59,9 @@ def bounds_for_metric(key: str, env: dict[str, Any]) -> tuple[float | None, floa
         return (0.0, 100.0)
     if key.endswith(("opt_dvol", "opt_atm_iv", "opt_skew_put_iv", "opt_skew_call_iv")):
         return (0.0, 500.0)
-    if key.endswith(("hashrate_eh_s", "mempool_vsize_mb", "atr14_usd", "volume_btc")) or unit == "count":
+    if key.endswith(("hashrate_eh_s", "mempool_vsize_mb", "atr14_usd", "volume_btc", "circ_supply_btc", "stablecoin_pegged_usd", "walcl_usd_b", "tga_usd_b", "rrp_usd_b", "difficulty_remaining_blocks", "avg_block_time_sec")) or unit in ("count", "contracts"):
         return (0.0, None)
-    if key.endswith((".oi_usd", ".oi_okx_usd", ".oi_deribit_usd", ".oi_okx_btc", ".oi_deribit_btc", "spot_vol_24h_usd", "fut_vol_24h_usd")):
+    if key.endswith((".oi_usd", ".oi_okx_usd", ".oi_deribit_usd", ".oi_okx_btc", ".oi_deribit_btc", "spot_vol_24h_usd", "fut_vol_24h_usd", "market_cap_usd", "fdv_usd", "miner_issuance_usd")) or ("l2_bid_" in key) or ("l2_ask_" in key) or key.endswith(("top_bid_wall_btc", "top_ask_wall_btc")):
         return (0.0, None)
     if unit == "USD":
         price_markers = (
@@ -101,7 +101,15 @@ def apply_domain_bounds(sections: dict[str, Any], spokes: dict[str, Any]) -> Non
                 per_spoke[sid][key] = env
     for sid, bucket in per_spoke.items():
         if bucket:
-            spokes[sid]["metrics_counts"] = count_statuses(bucket)
+            counts = count_statuses(bucket)
+            spokes[sid]["metrics_counts"] = counts
+            if counts["conflict"] > 0:
+                sp = spokes[sid]
+                sp["reasons"].append(f"metric_conflicts:{counts['conflict']}")
+                if sp["status"] == "OK":
+                    sp["status"] = "DEGRADED"
+                elif sp["status"] == "STALE" and "DEGRADED" not in sp["secondary_statuses"]:
+                    sp["secondary_statuses"].append("DEGRADED")
 
 
 def compute_content_hash(
