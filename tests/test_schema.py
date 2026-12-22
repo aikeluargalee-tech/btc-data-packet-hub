@@ -19,6 +19,9 @@ def test_validate_packet_passes_and_index_resolves(fixtures_raw: dict) -> None:
         now_ts=1797912000.0,
     )
     assert validate_packet(pkt) == []
+    assert pkt["pack_no"] == 1
+    bad = dict(pkt, pack_no=0)
+    assert any("pack_no" in e for e in validate_packet(bad))
     assert len(pkt["metrics_index"]) > 150
     for key, pointer in pkt["metrics_index"].items():
         assert pointer.startswith("/")

@@ -60,6 +60,7 @@ class PacketService:
             return {
                 "schema_name": packet.get("schema_name"),
                 "schema_version": packet.get("schema_version"),
+                "pack_no": packet.get("pack_no"),
                 "generated_at_utc": packet.get("generated_at_utc"),
                 "generated_at_sgt": packet.get("generated_at_sgt"),
                 "generated_display": packet.get("generated_display"),
@@ -91,6 +92,7 @@ class PacketService:
         ]
         return {
             "key": k,
+            "pack_no": packet.get("pack_no"),
             "metric": env,
             "generated_at_utc": packet.get("generated_at_utc"),
             "generated_at_sgt": packet.get("generated_at_sgt"),
@@ -115,6 +117,7 @@ class PacketService:
         return {
             "schema_name": packet.get("schema_name"),
             "schema_version": packet.get("schema_version"),
+            "pack_no": packet.get("pack_no"),
             "generated_at_utc": packet.get("generated_at_utc"),
             "generated_at_sgt": packet.get("generated_at_sgt"),
             "generated_display": packet.get("generated_display"),

@@ -49,6 +49,7 @@ def build_master_packet(
     p03_metrics_error: str | None = None,
     include_p03: bool = True,
     now_ts: float | None = None,
+    pack_no: int = 1,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ts = float(now_ts) if now_ts is not None else dt.datetime.now(UTC).timestamp()
@@ -135,6 +136,7 @@ def build_master_packet(
     return {
         "schema_name": PACKET_NAME,
         "schema_version": SCHEMA_VERSION,
+        "pack_no": int(pack_no),
         "generated_at_utc": to_iso_utc(ts),
         "generated_at_sgt": to_iso_sgt(ts),
         "generated_display": to_display_dual(ts),
@@ -150,12 +152,24 @@ def build_master_packet(
     }
 
 
+def next_pack_no(existing_path: Path | None) -> int:
+    """Return existing pack_no + 1 from prior packet JSON, or 1 if absent/invalid."""
+    if existing_path is None or not existing_path.exists():
+        return 1
+    data, _ = read_json_file(existing_path)
+    prev = data.get("pack_no") if isinstance(data, dict) else None
+    if isinstance(prev, int) and not isinstance(prev, bool) and prev >= 1:
+        return prev + 1
+    return 1
+
+
 def fetch_and_build(
     *,
     include_p03: bool = True,
     offline_dir: Path | None = None,
     config: dict[str, Any] | None = None,
     now_ts: float | None = None,
+    pack_no: int = 1,
 ) -> dict[str, Any]:
     cfg = config or load_contract()
     sc = cfg["sources"]
@@ -201,5 +215,6 @@ def fetch_and_build(
         p03_metrics_error=p03_mt_e,
         include_p03=include_p03,
         now_ts=now_ts,
+        pack_no=pack_no,
         config=cfg,
     )

@@ -5,6 +5,7 @@
   "required": [
     "schema_name",
     "schema_version",
+    "pack_no",
     "generated_at_utc",
     "generated_at_sgt",
     "generated_display",
@@ -74,6 +75,7 @@
   "properties": {
     "schema_name": { "const": "master_packet_v1" },
     "schema_version": { "const": "1.0.0" },
+    "pack_no": { "type": "integer", "minimum": 1 },
     "generated_at_utc": { "$ref": "#/$defs/utc_iso" },
     "generated_at_sgt": { "$ref": "#/$defs/sgt_iso" },
     "generated_display": { "type": "string" },

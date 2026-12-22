@@ -13,7 +13,7 @@ from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
 from btc_packet_hub.envelope import VALID_EPISTEMIC, VALID_STATUSES
 from btc_packet_hub.fetcher import read_json_file, write_json_atomic
 from btc_packet_hub.neutrality import scan_packet_neutrality
-from btc_packet_hub.normalize import fetch_and_build
+from btc_packet_hub.normalize import fetch_and_build, next_pack_no
 
 _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SGT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
@@ -25,6 +25,9 @@ def validate_packet(packet: dict[str, Any]) -> list[str]:
         errs.append(f"schema_name must be {PACKET_NAME}")
     if packet.get("schema_version") != SCHEMA_VERSION:
         errs.append(f"schema_version must be {SCHEMA_VERSION}")
+    pno = packet.get("pack_no")
+    if isinstance(pno, bool) or not isinstance(pno, int) or pno < 1:
+        errs.append(f"pack_no must be integer >= 1, got {pno!r}")
     if not _UTC_RE.match(str(packet.get("generated_at_utc") or "")):
         errs.append("invalid generated_at_utc format")
     if not _SGT_RE.match(str(packet.get("generated_at_sgt") or "")):
@@ -85,15 +88,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "build":
+        out_path = Path(args.out)
+        pack_no = next_pack_no(out_path)
         packet = fetch_and_build(
             include_p03=not args.no_p03,
             offline_dir=Path(args.offline_dir) if args.offline_dir else None,
+            pack_no=pack_no,
         )
-        out_path = Path(args.out)
         write_json_atomic(out_path, packet)
         sp = packet["spokes"]
         print(
-            f"Wrote {out_path} | {packet['generated_display']} | "
+            f"Wrote {out_path} | pack=#{packet['pack_no']} | {packet['generated_display']} | "
             f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | "
             f"P02={sp['p02']['status']} P17={sp['p17']['status']} P07={sp['p07']['status']} P03={sp['p03']['status']}"
         )
@@ -110,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FAIL: {e}", file=sys.stderr)
             return 1
         print(
-            f"OK: {args.path} valid | metrics={len(data['metrics_index'])} | "
+            f"OK: {args.path} valid | pack=#{data['pack_no']} | metrics={len(data['metrics_index'])} | "
             f"{data['generated_display']} | hub={data['hub_status']}"
         )
         return 0
@@ -121,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {err}", file=sys.stderr)
             return 2
         summary = {
+            "pack_no": data.get("pack_no"),
             "generated_display": data.get("generated_display"),
             "hub_status": data.get("hub_status"),
             "complete": data.get("complete"),

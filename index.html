@@ -206,6 +206,7 @@
         <div class="sub" id="subtitle">Loading master_packet_v1.json…</div>
       </div>
       <div class="links">
+        <span id="pack-pill" class="pill mono">Pack #—</span>
         <span id="hub-pill" class="pill">LOADING</span>
         <span id="complete-pill" class="pill">complete: —</span>
         <span class="copy-wrap">
@@ -377,8 +378,10 @@
         const nowIso = new Date().toISOString();
         const spokes = pkt.spokes || {};
         const secs = pkt.sections || {};
+        const packTxt = pkt.pack_no !== null && pkt.pack_no !== undefined ? `#${pkt.pack_no}` : "—";
         const lines = [
-          "# P02.1 BTC Data Packet Hub — AI Data Packet (master_packet_v1)",
+          `# P02.1 BTC Data Packet Hub — Pack ${packTxt} (master_packet_v1)`,
+          `- Pack: ${packTxt}`,
           `- Copied: ${dualFromIso(nowIso)}`,
           `- Packet Built: ${dualFromIso(pkt.generated_at_utc)}`,
           `- Schema: ${pkt.schema_name} v${pkt.schema_version} · Non-blending: ${pkt.non_blending_policy}`,
@@ -598,8 +601,10 @@
         lastPacket = pkt;
         document.getElementById("copy-packet-btn").disabled = false;
         document.getElementById("copy-json-btn").disabled = false;
+        const packLabel = pkt.pack_no !== null && pkt.pack_no !== undefined ? `Pack #${pkt.pack_no}` : "Pack #—";
+        document.getElementById("pack-pill").textContent = packLabel;
         document.getElementById("subtitle").textContent =
-          `${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics`;
+          `${packLabel} · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics`;
 
         const hp = document.getElementById("hub-pill");
         hp.textContent = pkt.hub_status;
