@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "btc-data-packet-hub"
+name = "btc-master-data-packet-hub"
 version = "1.0.0"
 description = "M1 standalone BTC Master Data Packet Hub (master_packet_v1) and read-only stdio MCP facade."
 readme = "README.md"

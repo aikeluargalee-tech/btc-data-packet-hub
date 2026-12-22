@@ -1,9 +1,9 @@
 # M1 — BTC Master Data Packet Hub & MCP (`master_packet_v1`)
 
-- **Repository:** https://github.com/aikeluargalee-tech/btc-data-packet-hub
-- **GitHub Pages Viewer:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/
-- **Public JSON Feed:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json
-- **Public Schema:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/schema/master_packet_v1.schema.json
+- **Repository:** https://github.com/aikeluargalee-tech/btc-master-data-packet-hub
+- **GitHub Pages Viewer:** https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/
+- **Public JSON Feed:** https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json
+- **Public Schema:** https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/schema/master_packet_v1.schema.json
 - **Schedule:** Hourly GitHub Actions build at `:41 UTC` (`:41 SGT`), plus manual `workflow_dispatch`.
 
 **100% standalone, zero-API-key, pure Python 3 stdlib** canonical BTC telemetry hub and read-only `stdio` MCP server. Collects directly from primary public endpoints with **zero upstream project dependencies**:
