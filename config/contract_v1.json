@@ -1,0 +1,63 @@
+{
+  "schema_name": "master_packet_v1",
+  "schema_version": "1.0.0",
+  "sources": {
+    "p02": {
+      "name": "BTC-AI-Navigator",
+      "metrics_url": "https://aikeluargalee-tech.github.io/BTC-AI-Navigator/metrics.json",
+      "dashboard_url": "https://aikeluargalee-tech.github.io/BTC-AI-Navigator/",
+      "required": true
+    },
+    "p17": {
+      "name": "btc-coinglass-snapshot",
+      "latest_url": "https://aikeluargalee-tech.github.io/btc-coinglass-snapshot/data/latest.json",
+      "dashboard_url": "https://aikeluargalee-tech.github.io/btc-coinglass-snapshot/",
+      "required": true
+    },
+    "p07": {
+      "name": "btc-news-radar",
+      "status_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/collector_status.json",
+      "health_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/source_health.json",
+      "latest_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/latest_news.json",
+      "dashboard_url": "https://aikeluargalee-tech.github.io/btc-news-radar/",
+      "required": true
+    },
+    "p03": {
+      "name": "BTC-GATE-Protocol",
+      "pack_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/pack.json",
+      "metrics_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/metrics.json",
+      "dashboard_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/",
+      "required": false
+    }
+  },
+  "spoke_max_age_h": {
+    "p02": 2.0,
+    "p17": 8.0,
+    "p07": 1.0,
+    "p03": 28.0
+  },
+  "metric_max_age_h": {
+    "live_snapshot": 2.0,
+    "hourly": 8.0,
+    "closed_1h": 4.0,
+    "closed_4h": 8.0,
+    "closed_1d": 30.0,
+    "onchain_daily": 72.0,
+    "tradfi_bday": 120.0,
+    "weekly": 240.0,
+    "news_cycle": 1.0,
+    "event_schedule": 720.0
+  },
+  "future_skew_s": 600,
+  "news_future_cutoff_s": 300,
+  "news_recent_limit": 25,
+  "crosschecks": {
+    "cg_oi_usd": { "max_gap_h": 6.0, "warn_abs_pct": 3.0 },
+    "cg_funding_8h": { "max_gap_h": 6.0, "warn_abs_bps": 0.5 },
+    "cg_liq_24h_usd": { "max_gap_h": 2.0, "warn_abs_pct": 15.0 },
+    "spot_p02_vs_p17": { "max_gap_h": 1.0, "warn_abs_pct": 0.5 },
+    "spot_p02_vs_p03": { "max_gap_h": 1.0, "warn_abs_pct": 0.5 },
+    "fear_greed_p02_vs_p17": { "max_gap_h": 24.0, "warn_abs_diff": 5.0 },
+    "macro_dxy_p02_vs_p03": { "max_gap_h": 24.0, "warn_abs_pct": 0.5 }
+  }
+}

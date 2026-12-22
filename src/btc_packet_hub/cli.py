@@ -1,0 +1,156 @@
+"""Command-line interface for P02.1 BTC Data Packet Hub."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
+from btc_packet_hub.envelope import VALID_EPISTEMIC, VALID_STATUSES
+from btc_packet_hub.fetcher import read_json_file, write_json_atomic
+from btc_packet_hub.neutrality import scan_packet_neutrality
+from btc_packet_hub.normalize import fetch_and_build
+
+_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_SGT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
+
+
+def validate_packet(packet: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    if packet.get("schema_name") != PACKET_NAME:
+        errs.append(f"schema_name must be {PACKET_NAME}")
+    if packet.get("schema_version") != SCHEMA_VERSION:
+        errs.append(f"schema_version must be {SCHEMA_VERSION}")
+    if not _UTC_RE.match(str(packet.get("generated_at_utc") or "")):
+        errs.append("invalid generated_at_utc format")
+    if not _SGT_RE.match(str(packet.get("generated_at_sgt") or "")):
+        errs.append("invalid generated_at_sgt format")
+    if packet.get("hub_status") not in ("OK", "DEGRADED", "OFFLINE"):
+        errs.append(f"invalid hub_status: {packet.get('hub_status')}")
+    if packet.get("non_blending_policy") != "STRICT_SEPARATE_VENDORS":
+        errs.append("non_blending_policy must be STRICT_SEPARATE_VENDORS")
+
+    sections = packet.get("sections") or {}
+    for sec_name, body in sections.items():
+        m_map = body.get("metrics") if (sec_name == "news" and isinstance(body, dict)) else body
+        if not isinstance(m_map, dict):
+            errs.append(f"section {sec_name} metrics map invalid")
+            continue
+        for k, env in m_map.items():
+            if not isinstance(env, dict):
+                errs.append(f"{k}: envelope is not an object")
+                continue
+            for req in ("value", "unit", "source", "epistemic_class", "as_of_utc", "as_of_sgt", "age_h", "status"):
+                if req not in env:
+                    errs.append(f"{k}: missing field {req}")
+            if env.get("epistemic_class") not in VALID_EPISTEMIC:
+                errs.append(f"{k}: invalid epistemic_class {env.get('epistemic_class')}")
+            if env.get("status") not in VALID_STATUSES:
+                errs.append(f"{k}: invalid status {env.get('status')}")
+            if env.get("as_of_utc") is not None and not _UTC_RE.match(str(env["as_of_utc"])):
+                errs.append(f"{k}: bad as_of_utc {env['as_of_utc']}")
+            if env.get("as_of_sgt") is not None and not _SGT_RE.match(str(env["as_of_sgt"])):
+                errs.append(f"{k}: bad as_of_sgt {env['as_of_sgt']}")
+            if env.get("status") != "OK" and not env.get("reason"):
+                errs.append(f"{k}: non-OK status requires reason")
+
+    for path, hits in scan_packet_neutrality(packet):
+        errs.append(f"neutrality violation at {path}: {hits}")
+    return errs
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="btc-packet-hub", description="P02.1 BTC Data Packet Hub CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_build = sub.add_parser("build", help="Fetch upstream JSON feeds and emit master_packet_v1.json")
+    p_build.add_argument("--out", default="data/master_packet_v1.json")
+    p_build.add_argument("--offline-dir", default=None)
+    p_build.add_argument("--no-p03", action="store_true", help="Exclude optional P03 reference spoke")
+
+    p_val = sub.add_parser("validate", help="Validate a generated master_packet_v1.json")
+    p_val.add_argument("path")
+
+    p_hlth = sub.add_parser("health", help="Print spoke health and completeness summary")
+    p_hlth.add_argument("path")
+
+    p_get = sub.add_parser("get-metric", help="Inspect one canonical metric envelope")
+    p_get.add_argument("path")
+    p_get.add_argument("key")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "build":
+        packet = fetch_and_build(
+            include_p03=not args.no_p03,
+            offline_dir=Path(args.offline_dir) if args.offline_dir else None,
+        )
+        out_path = Path(args.out)
+        write_json_atomic(out_path, packet)
+        sp = packet["spokes"]
+        print(
+            f"Wrote {out_path} | {packet['generated_display']} | "
+            f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | "
+            f"P02={sp['p02']['status']} P17={sp['p17']['status']} P07={sp['p07']['status']} P03={sp['p03']['status']}"
+        )
+        return 0
+
+    if args.cmd == "validate":
+        data, err = read_json_file(Path(args.path))
+        if data is None:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 2
+        errs = validate_packet(data)
+        if errs:
+            for e in errs:
+                print(f"FAIL: {e}", file=sys.stderr)
+            return 1
+        print(
+            f"OK: {args.path} valid | metrics={len(data['metrics_index'])} | "
+            f"{data['generated_display']} | hub={data['hub_status']}"
+        )
+        return 0
+
+    if args.cmd == "health":
+        data, err = read_json_file(Path(args.path))
+        if data is None:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 2
+        summary = {
+            "generated_display": data.get("generated_display"),
+            "hub_status": data.get("hub_status"),
+            "complete": data.get("complete"),
+            "gaps_count": len(data.get("gaps") or []),
+            "spokes": {
+                sid: {
+                    "status": sp.get("status"),
+                    "age_h": sp.get("age_h"),
+                    "max_age_h": sp.get("max_age_h"),
+                    "counts": sp.get("metrics_counts"),
+                    "reasons": sp.get("reasons"),
+                }
+                for sid, sp in (data.get("spokes") or {}).items()
+            },
+        }
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.cmd == "get-metric":
+        data, err = read_json_file(Path(args.path))
+        if data is None:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 2
+        from btc_packet_hub.mcp_server import PacketService
+        svc = PacketService(Path(args.path), allow_dir=Path(args.path).resolve().parent)
+        print(json.dumps(svc.get_metric(args.key), indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

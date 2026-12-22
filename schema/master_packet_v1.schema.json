@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "master_packet_v1",
+  "type": "object",
+  "required": [
+    "schema_name",
+    "schema_version",
+    "generated_at_utc",
+    "generated_at_sgt",
+    "generated_display",
+    "hub_status",
+    "complete",
+    "gaps",
+    "non_blending_policy",
+    "spokes",
+    "sections",
+    "metrics_index",
+    "cross_checks",
+    "flags"
+  ],
+  "$defs": {
+    "utc_iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "sgt_iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\+08:00$"
+    },
+    "metric_envelope": {
+      "type": "object",
+      "required": ["value", "unit", "source", "epistemic_class", "as_of_utc", "as_of_sgt", "age_h", "status"],
+      "properties": {
+        "value": { "type": ["number", "string", "boolean", "array", "null"] },
+        "unit": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "epistemic_class": { "enum": ["OBSERVED", "DERIVED", "ESTIMATED"] },
+        "as_of_utc": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+        "as_of_sgt": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\+08:00$" },
+        "age_h": { "type": ["number", "null"] },
+        "status": { "enum": ["OK", "STALE", "MISSING", "CONFLICT"] },
+        "scope": { "type": ["string", "null"] },
+        "cadence": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "notes": { "type": "array", "items": { "type": "string" } },
+        "verbatim_upstream_text": { "type": "boolean" }
+      }
+    },
+    "spoke_health": {
+      "type": "object",
+      "required": ["id", "name", "enabled", "required", "status", "built_at_utc", "built_at_sgt", "age_h", "max_age_h", "reasons"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "required": { "type": "boolean" },
+        "status": { "enum": ["OK", "DEGRADED", "STALE", "OFFLINE", "DISABLED"] },
+        "secondary_statuses": { "type": "array", "items": { "type": "string" } },
+        "fetch_error": { "type": ["string", "null"] },
+        "urls": { "type": "array", "items": { "type": "string" } },
+        "upstream_schema_version": { "type": ["string", "null"] },
+        "upstream_version_or_batch": { "type": ["string", "integer", "null"] },
+        "built_at_utc": { "type": ["string", "null"] },
+        "built_at_sgt": { "type": ["string", "null"] },
+        "age_h": { "type": ["number", "null"] },
+        "max_age_h": { "type": "number" },
+        "upstream_complete": { "type": ["boolean", "null"] },
+        "upstream_gaps": { "type": "array", "items": { "type": "string" } },
+        "metrics_counts": { "type": "object" },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "properties": {
+    "schema_name": { "const": "master_packet_v1" },
+    "schema_version": { "const": "1.0.0" },
+    "generated_at_utc": { "$ref": "#/$defs/utc_iso" },
+    "generated_at_sgt": { "$ref": "#/$defs/sgt_iso" },
+    "generated_display": { "type": "string" },
+    "hub_status": { "enum": ["OK", "DEGRADED", "OFFLINE"] },
+    "complete": { "type": "boolean" },
+    "gaps": { "type": "array", "items": { "type": "string" } },
+    "non_blending_policy": { "const": "STRICT_SEPARATE_VENDORS" },
+    "spokes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/spoke_health" } },
+    "sections": { "type": "object" },
+    "metrics_index": { "type": "object", "additionalProperties": { "type": "string" } },
+    "cross_checks": { "type": "array", "items": { "type": "object" } },
+    "flags": { "type": "array", "items": { "type": "string" } }
+  }
+}
