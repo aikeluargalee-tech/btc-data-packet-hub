@@ -1,4 +1,4 @@
-"""Command-line interface for P02.1 BTC Data Packet Hub."""
+"""Command-line interface for M1: BTC Master Data Packet Hub."""
 
 from __future__ import annotations
 
@@ -76,18 +76,17 @@ def validate_packet(packet: dict[str, Any]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="btc-packet-hub", description="P02.1 BTC Data Packet Hub CLI")
+    parser = argparse.ArgumentParser(prog="btc-packet-hub", description="M1: BTC Master Data Packet Hub CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_build = sub.add_parser("build", help="Fetch upstream JSON feeds and emit master_packet_v1.json")
+    p_build = sub.add_parser("build", help="Collect primary public feeds and emit master_packet_v1.json")
     p_build.add_argument("--out", default="data/master_packet_v1.json")
     p_build.add_argument("--offline-dir", default=None)
-    p_build.add_argument("--no-p03", action="store_true", help="Exclude optional P03 reference spoke")
 
     p_val = sub.add_parser("validate", help="Validate a generated master_packet_v1.json")
     p_val.add_argument("path")
 
-    p_hlth = sub.add_parser("health", help="Print spoke health and completeness summary")
+    p_hlth = sub.add_parser("health", help="Print source health and completeness summary")
     p_hlth.add_argument("path")
 
     p_get = sub.add_parser("get-metric", help="Inspect one canonical metric envelope")
@@ -99,17 +98,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "build":
         out_path = Path(args.out)
         packet = fetch_and_build(
-            include_p03=not args.no_p03,
             offline_dir=Path(args.offline_dir) if args.offline_dir else None,
             existing_out_path=out_path,
         )
         write_json_atomic(out_path, packet)
-        sp = packet["spokes"]
+        sp_txt = " ".join(f"{k}={v['status']}" for k, v in packet["spokes"].items())
         print(
             f"Wrote {out_path} | pack=#{packet['pack_no']} unchanged={packet['upstream_unchanged']} | "
             f"hash={packet['content_hash'][:19]} | {packet['generated_display']} | "
-            f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | "
-            f"P02={sp['p02']['status']} P17={sp['p17']['status']} P07={sp['p07']['status']} P03={sp['p03']['status']}"
+            f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | {sp_txt}"
         )
         return 0
 
@@ -135,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {err}", file=sys.stderr)
             return 2
         summary = {
+            "hub_name": data.get("hub_name"),
             "pack_no": data.get("pack_no"),
             "generated_display": data.get("generated_display"),
             "hub_status": data.get("hub_status"),

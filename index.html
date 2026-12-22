@@ -4,60 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>P02.1 · BTC Data Packet Hub (master_packet_v1)</title>
+  <title>M1 · BTC Master Data Packet Hub (master_packet_v1)</title>
   <style>
     :root {
-      --bg-l: #f6f7f9;
-      --bg-d: #0d1117;
-      --surface-l: #ffffff;
-      --surface-d: #161b22;
-      --surface-2-l: #eef1f5;
-      --surface-2-d: #1f2630;
-      --border-l: #d0d7de;
-      --border-d: #30363d;
-      --text-l: #1f2328;
-      --text-d: #e6edf3;
-      --muted-l: #57606a;
-      --muted-d: #8b949e;
-      --ok-l: #1a7f37;
-      --ok-d: #3fb950;
-      --stale-l: #9a6700;
-      --stale-d: #d29922;
-      --bad-l: #cf222e;
-      --bad-d: #f85149;
-      --accent-l: #0969da;
-      --accent-d: #58a6ff;
+      --bg-l: #f6f7f9; --bg-d: #0d1117;
+      --surface-l: #ffffff; --surface-d: #161b22;
+      --surface-2-l: #eef1f5; --surface-2-d: #1f2630;
+      --border-l: #d0d7de; --border-d: #30363d;
+      --text-l: #1f2328; --text-d: #e6edf3;
+      --muted-l: #57606a; --muted-d: #8b949e;
+      --ok-l: #1a7f37; --ok-d: #3fb950;
+      --stale-l: #9a6700; --stale-d: #d29922;
+      --bad-l: #cf222e; --bad-d: #f85149;
+      --accent-l: #0969da; --accent-d: #58a6ff;
 
-      --bg: var(--bg-l);
-      --surface: var(--surface-l);
-      --surface-2: var(--surface-2-l);
-      --border: var(--border-l);
-      --text: var(--text-l);
-      --muted: var(--muted-l);
-      --ok: var(--ok-l);
-      --stale: var(--stale-l);
-      --bad: var(--bad-l);
-      --accent: var(--accent-l);
-
+      --bg: var(--bg-l); --surface: var(--surface-l); --surface-2: var(--surface-2-l);
+      --border: var(--border-l); --text: var(--text-l); --muted: var(--muted-l);
+      --ok: var(--ok-l); --stale: var(--stale-l); --bad: var(--bad-l); --accent: var(--accent-l);
       color-scheme: light dark;
       accent-color: var(--accent);
     }
-
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: var(--bg-d);
-        --surface: var(--surface-d);
-        --surface-2: var(--surface-2-d);
-        --border: var(--border-d);
-        --text: var(--text-d);
-        --muted: var(--muted-d);
-        --ok: var(--ok-d);
-        --stale: var(--stale-d);
-        --bad: var(--bad-d);
-        --accent: var(--accent-d);
+        --bg: var(--bg-d); --surface: var(--surface-d); --surface-2: var(--surface-2-d);
+        --border: var(--border-d); --text: var(--text-d); --muted: var(--muted-d);
+        --ok: var(--ok-d); --stale: var(--stale-d); --bad: var(--bad-d); --accent: var(--accent-d);
       }
     }
-
     @supports (color: light-dark(white, black)) {
       :root {
         --bg: light-dark(var(--bg-l), var(--bg-d));
@@ -74,91 +47,50 @@
     }
 
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-    }
+    body { margin: 0; font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
     a { color: var(--accent); text-decoration: none; }
     a:hover, a:focus-visible { text-decoration: underline; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .page { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
-    header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
-      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
-    }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
     h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
     h2 { margin: 24px 0 10px; font-size: 15px; }
     .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
     .links { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .pill {
-      display: inline-block; padding: 2px 8px; border-radius: 999px;
-      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border);
-      background: var(--surface-2); white-space: nowrap;
-    }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--surface-2); white-space: nowrap; }
     .pill.ok { color: var(--ok); border-color: var(--ok); }
     .pill.stale, .pill.degraded, .pill.skipped_gap { color: var(--stale); border-color: var(--stale); }
     .pill.missing, .pill.conflict, .pill.offline { color: var(--bad); border-color: var(--bad); }
     .pill.disabled { color: var(--muted); }
     .copy-wrap { display: inline-flex; align-items: center; gap: 6px; position: relative; }
-    .copy-btn {
-      font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px;
-      border-radius: 999px; border: 1px solid var(--accent); background: var(--accent);
-      color: var(--surface); cursor: pointer; white-space: nowrap;
-    }
+    .copy-btn { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); cursor: pointer; white-space: nowrap; }
     .copy-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .copy-btn[data-copied] { background: var(--ok); border-color: var(--ok); }
     .copy-btn[data-failed] { background: var(--bad); border-color: var(--bad); }
-    .copy-btn-secondary {
-      background: var(--surface-2); color: var(--text); border-color: var(--border);
-    }
+    .copy-btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
     .copy-tip { font-size: 11.5px; color: var(--muted); min-inline-size: 0; }
 
-    .grid {
-      display: grid; gap: 12px;
-      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    }
-    .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 8px; padding: 12px 14px;
-    }
+    .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
     .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
     .card-title { font-weight: 600; }
     .card-meta { color: var(--muted); font-size: 12px; }
     .counts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 12px; }
 
-    .controls {
-      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center;
-    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
     .controls label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-    .controls select, .controls input[type="search"] {
-      background: var(--surface); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 6px 8px; font-size: 13px;
-    }
+    .controls select, .controls input[type="search"] { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
     .controls input[type="search"] { min-width: 220px; }
 
-    .table-wrapper {
-      overflow: auto; max-inline-size: 100%; max-block-size: min(560px, 75vh);
-      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-      container-type: inline-size;
-    }
+    .table-wrapper { overflow: auto; max-inline-size: 100%; max-block-size: min(560px, 75vh); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; container-type: inline-size; }
     table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
     caption { text-align: left; padding: 8px 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--border); }
     thead { position: sticky; inset-block-start: 0; z-index: 2; }
-    thead th {
-      background: var(--surface-2); text-align: left; padding: 8px 10px;
-      border-bottom: 1px solid var(--border); font-weight: 600; white-space: nowrap;
-    }
-    tbody td, tbody th {
-      padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top;
-    }
-    tbody th {
-      position: sticky; inset-inline-start: 0; z-index: 1;
-      background: var(--surface); text-align: left; font-weight: 500;
-    }
+    thead th { background: var(--surface-2); text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-weight: 600; white-space: nowrap; }
+    tbody td, tbody th { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--surface); text-align: left; font-weight: 500; }
     tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -168,9 +100,7 @@
       tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
       tbody th { position: sticky; inset-block-start: 0; z-index: 2; background: var(--surface-2); font-weight: 600; }
       td { border-bottom: 0; padding: 3px 10px; }
-      .metrics-table {
-        --l2: "Value"; --l3: "Unit"; --l4: "Status"; --l5: "Epistemic"; --l6: "As of (UTC / SGT)"; --l7: "Age (h)"; --l8: "Source / Notes";
-      }
+      .metrics-table { --l2: "Value"; --l3: "Unit"; --l4: "Status"; --l5: "Epistemic"; --l6: "As of (UTC / SGT)"; --l7: "Age (h)"; --l8: "Source / Notes"; }
       .metrics-table td:nth-child(2)::before { content: var(--l2) ": "; color: var(--muted); }
       .metrics-table td:nth-child(3)::before { content: var(--l3) ": "; color: var(--muted); }
       .metrics-table td:nth-child(4)::before { content: var(--l4) ": "; color: var(--muted); }
@@ -178,9 +108,7 @@
       .metrics-table td:nth-child(6)::before { content: var(--l6) ": "; color: var(--muted); }
       .metrics-table td:nth-child(7)::before { content: var(--l7) ": "; color: var(--muted); }
       .metrics-table td:nth-child(8)::before { content: var(--l8) ": "; color: var(--muted); }
-      .xc-table {
-        --l2: "Left"; --l3: "Right"; --l4: "Diff"; --l5: "Gap (h)"; --l6: "Status";
-      }
+      .xc-table { --l2: "Left"; --l3: "Right"; --l4: "Diff"; --l5: "Gap (h)"; --l6: "Status"; }
       .xc-table td:nth-child(2)::before { content: var(--l2) ": "; color: var(--muted); }
       .xc-table td:nth-child(3)::before { content: var(--l3) ": "; color: var(--muted); }
       .xc-table td:nth-child(4)::before { content: var(--l4) ": "; color: var(--muted); }
@@ -188,21 +116,15 @@
       .xc-table td:nth-child(6)::before { content: var(--l6) ": "; color: var(--muted); }
     }
 
-    .error-box {
-      border: 1px solid var(--bad); color: var(--bad); background: var(--surface);
-      padding: 12px 14px; border-radius: 8px;
-    }
-    footer {
-      margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border);
-      color: var(--muted); font-size: 12px;
-    }
+    .error-box { border: 1px solid var(--bad); color: var(--bad); background: var(--surface); padding: 12px 14px; border-radius: 8px; }
+    footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
   </style>
 </head>
 <body>
   <div class="page">
     <header>
       <div>
-        <h1>P02.1 · BTC Data Packet Hub</h1>
+        <h1>M1 · BTC Master Data Packet Hub</h1>
         <div class="sub" id="subtitle">Loading master_packet_v1.json…</div>
       </div>
       <div class="links">
@@ -226,23 +148,18 @@
     <div id="error-host"></div>
 
     <section aria-labelledby="spokes-heading">
-      <h2 id="spokes-heading">Spoke Health (Fail-Closed &amp; Unblended)</h2>
+      <h2 id="spokes-heading">Direct Source Collectors (Standalone · Unblended)</h2>
       <div class="grid" id="spokes-grid"></div>
     </section>
 
     <section aria-labelledby="xc-heading">
-      <h2 id="xc-heading">Cross-Vendor Drift Checks (Never Averaged)</h2>
+      <h2 id="xc-heading">Cross-Venue Drift Checks (Never Averaged)</h2>
       <div tabindex="0" role="region" aria-labelledby="xc-caption" class="table-wrapper">
         <table class="xc-table">
           <caption id="xc-caption">Timing-gated cross-checks comparing matching scopes only</caption>
           <thead>
             <tr>
-              <th>Check ID</th>
-              <th>Left Value</th>
-              <th>Right Value</th>
-              <th>Diff</th>
-              <th>Time Gap</th>
-              <th>Status</th>
+              <th>Check ID</th><th>Left Value</th><th>Right Value</th><th>Diff</th><th>Time Gap</th><th>Status</th>
             </tr>
           </thead>
           <tbody id="xc-body"></tbody>
@@ -253,21 +170,13 @@
     <section aria-labelledby="metrics-heading">
       <h2 id="metrics-heading">Normalized Metrics Explorer</h2>
       <div class="controls">
-        <label>Section
-          <select id="sec-filter"><option value="">All sections</option></select>
-        </label>
+        <label>Section <select id="sec-filter"><option value="">All sections</option></select></label>
         <label>Status
           <select id="status-filter">
-            <option value="">All</option>
-            <option value="OK">OK</option>
-            <option value="STALE">STALE</option>
-            <option value="MISSING">MISSING</option>
-            <option value="CONFLICT">CONFLICT</option>
+            <option value="">All</option><option value="OK">OK</option><option value="STALE">STALE</option><option value="MISSING">MISSING</option><option value="CONFLICT">CONFLICT</option>
           </select>
         </label>
-        <label>Search
-          <input id="search-input" type="search" placeholder="key, source, scope…">
-        </label>
+        <label>Search <input id="search-input" type="search" placeholder="key, source, scope…"></label>
         <span class="card-meta" id="match-count"></span>
       </div>
       <div tabindex="0" role="region" aria-labelledby="metrics-caption" class="table-wrapper">
@@ -275,14 +184,7 @@
           <caption id="metrics-caption">Canonical master_packet_v1 envelopes (all timestamps in UTC and SGT, UTC+08:00)</caption>
           <thead>
             <tr>
-              <th>Metric Key</th>
-              <th>Value</th>
-              <th>Unit</th>
-              <th>Status</th>
-              <th>Epistemic</th>
-              <th>As of (UTC / SGT)</th>
-              <th>Age (h)</th>
-              <th>Source / Notes</th>
+              <th>Metric Key</th><th>Value</th><th>Unit</th><th>Status</th><th>Epistemic</th><th>As of (UTC / SGT)</th><th>Age (h)</th><th>Source / Notes</th>
             </tr>
           </thead>
           <tbody id="metrics-body"></tbody>
@@ -291,17 +193,12 @@
     </section>
 
     <section aria-labelledby="news-heading">
-      <h2 id="news-heading">P07 News Radar (Verbatim Upstream · NOT_VERIFIED_BY_COLLECTOR)</h2>
+      <h2 id="news-heading">Direct RSS/Atom News (Verbatim · NOT_VERIFIED_BY_COLLECTOR)</h2>
       <div tabindex="0" role="region" aria-labelledby="news-caption" class="table-wrapper">
         <table>
           <caption id="news-caption">Recent past items separated from future-dated scheduled notices</caption>
           <thead>
-            <tr>
-              <th>Published (UTC / SGT)</th>
-              <th>Tier</th>
-              <th>Source</th>
-              <th>Title (verbatim upstream)</th>
-            </tr>
+            <tr><th>Published (UTC / SGT)</th><th>Tier</th><th>Source</th><th>Title (verbatim feed text)</th></tr>
           </thead>
           <tbody id="news-body"></tbody>
         </table>
@@ -309,7 +206,7 @@
     </section>
 
     <footer>
-      Read-only factual telemetry layer — strict non-blending, fail-closed missingness, zero judgement labels.
+      M1 standalone BTC telemetry — direct primary public endpoints, strict non-blending, fail-closed missingness, zero judgement labels.
       All timestamps pinned to <strong>UTC</strong> and <strong>SGT (UTC+08:00)</strong>.
       Browser check clock: <span class="mono" id="clock-dual">—</span>.
     </footer>
@@ -382,7 +279,7 @@
         const totalMetrics = Object.keys(pkt.metrics_index || {}).length;
         const hashShort = pkt.content_hash ? pkt.content_hash.slice(0, 19) : "—";
         const lines = [
-          `# P02.1 BTC Data Packet Hub — Pack ${packTxt} (master_packet_v1)`,
+          `# M1: BTC Master Data Packet Hub — Pack ${packTxt} (master_packet_v1)`,
           `- Pack: ${packTxt} · upstream_unchanged=${Boolean(pkt.upstream_unchanged)} · content_hash=${hashShort}`,
           `- Copied: ${dualFromIso(nowIso)}`,
           `- Packet Built: ${dualFromIso(pkt.generated_at_utc)}`,
@@ -392,16 +289,15 @@
           "__CURATED_LINE__",
           "- Public JSON: https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json",
           "",
-          "## Health Summary",
+          "## Collector Health Summary",
         ];
         let includedCount = 0;
 
         for (const [sid, sp] of Object.entries(spokes)) {
           const c = sp.metrics_counts || {};
           const reasonTxt = (sp.reasons || []).length ? ` · reasons: ${sp.reasons.join("; ")}` : "";
-          const refTxt = sp.upstream_version_or_batch !== null && sp.upstream_version_or_batch !== undefined ? ` · ref=${sp.upstream_version_or_batch}` : "";
           lines.push(
-            `- ${sid.toUpperCase()} (${sp.name}): ${sp.status} · age ${sp.age_h ?? "—"}h (limit ${sp.max_age_h}h) · counts OK:${c.ok ?? 0}/STALE:${c.stale ?? 0}/MISSING:${c.missing ?? 0}/CONFLICT:${c.conflict ?? 0}${refTxt}${reasonTxt}`
+            `- ${sid} (${sp.name}): ${sp.status} · age ${sp.age_h ?? "—"}h (limit ${sp.max_age_h}h) · counts OK:${c.ok ?? 0}/STALE:${c.stale ?? 0}/MISSING:${c.missing ?? 0}/CONFLICT:${c.conflict ?? 0}${reasonTxt}`
           );
         }
 
@@ -412,7 +308,7 @@
           for (const g of pkt.gaps) lines.push(`- ${g}`);
         }
 
-        lines.push("", "## Cross-Vendor Drift Checks (Unblended)");
+        lines.push("", "## Cross-Venue Drift Checks (Unblended)");
         for (const xc of pkt.cross_checks || []) {
           const dParts = [];
           if (xc.diff_pct !== null && xc.diff_pct !== undefined) dParts.push(`${xc.diff_pct}%`);
@@ -424,53 +320,41 @@
         }
 
         const keyGroups = [
-          ["1. Spot Flow (P02 vs P17)", secs.spot_flow, [
-            "spot_flow.nav.live_spot_ref_usd", "spot_flow.nav.spot_binance_usd", "spot_flow.nav.spot_coinbase_usd",
-            "spot_flow.nav.spot_okx_usd", "spot_flow.nav.spot_kraken_usd", "spot_flow.nav.venue_spread_pct",
-            "spot_flow.nav.coinbase_premium_bps", "spot_flow.nav.coinbase_premium_24h_avg_bps",
-            "spot_flow.nav.spot_cvd_24h_btc", "spot_flow.nav.spot_cvd_7d_btc", "spot_flow.nav.spot_cvd_30d_btc",
-            "spot_flow.nav.l2_imb_1pct_pct", "spot_flow.p17.price_usd", "spot_flow.p17.spot_vol_24h_usd",
-            "spot_flow.p17.spot_net_24h_usd", "spot_flow.p17.ma200_dist_pct",
+          ["1. Spot Prices, Multi-TF Spot CVD & L2 Depth (Unblended)", secs.spot_flow, [
+            "spot_flow.binance.spot_usd", "spot_flow.okx.spot_usd", "spot_flow.coinbase.spot_usd", "spot_flow.kraken.spot_usd",
+            "spot_flow.coinbase_vs_binance.premium_bps", "spot_flow.coinbase_vs_binance.premium_24h_avg_bps",
+            "spot_flow.binance.spot_cvd_15m_btc", "spot_flow.binance.spot_cvd_1h_btc", "spot_flow.binance.spot_cvd_4h_btc",
+            "spot_flow.binance.spot_cvd_24h_btc", "spot_flow.binance.spot_cvd_7d_btc", "spot_flow.binance.spot_cvd_30d_btc",
+            "spot_flow.binance.spot_delta_15m_btc", "spot_flow.binance.spot_cvd_slope_15m",
+            "spot_flow.binance.demand_absorption_proxy", "spot_flow.binance.supply_absorption_proxy",
+            "spot_flow.binance.l2_imb_0_5pct_pct", "spot_flow.binance.l2_imb_1pct_pct", "spot_flow.okx.l2_imb_0_5pct_pct",
           ]],
-          ["2. Structure (P02 Closed UTC Klines)", secs.structure, [
-            "structure.nav.d1_close_usd", "structure.nav.d1_ema21_usd", "structure.nav.d1_sma50_usd",
-            "structure.nav.d1_sma200_usd", "structure.nav.d1_live_dist_ema21_pct", "structure.nav.d1_live_dist_sma200_pct",
-            "structure.nav.d1_atr14_usd", "structure.nav.d1_rsi14", "structure.nav.d1_adx14", "structure.nav.d1_rv30_pct",
-            "structure.nav.d1_fractal_upper_usd", "structure.nav.d1_fractal_lower_usd", "structure.nav.d1_fractal_floor_usd",
-            "structure.nav.vp30d_poc_usd", "structure.nav.vp30d_vah_usd", "structure.nav.vp30d_val_usd",
+          ["2. Structure (Binance Closed UTC Klines)", secs.structure, [
+            "structure.binance.d1_close_usd", "structure.binance.d1_ema21_usd", "structure.binance.d1_sma50_usd",
+            "structure.binance.d1_sma200_usd", "structure.binance.d1_live_dist_ema21_pct", "structure.binance.d1_live_dist_sma200_pct",
+            "structure.binance.d1_atr14_usd", "structure.binance.d1_rsi14", "structure.binance.d1_adx14", "structure.binance.d1_rv30_pct",
+            "structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd", "structure.binance.d1_fractal_floor_usd",
+            "structure.binance.h1_support_72b_usd", "structure.binance.h1_resistance_72b_usd",
+            "structure.binance.vp24h_poc_usd", "structure.binance.vp24h_vah_usd", "structure.binance.vp24h_val_usd",
+            "structure.binance.vp7d_poc_usd", "structure.binance.vp30d_poc_usd", "structure.binance.vp30d_vah_usd", "structure.binance.vp30d_val_usd",
           ]],
-          ["3. Derivatives (Unblended: OKX / Deribit / CMC / NAV-CG / P17)", secs.derivs, [
-            "derivs.nav.funding_8h_okx_pct", "derivs.nav.funding_8h_deribit_pct", "derivs.nav.oi_okx_usd",
-            "derivs.nav.oi_deribit_usd", "derivs.nav.opt_dvol", "derivs.nav.opt_dvol_pctl",
-            "derivs.nav.opt_iv_rv_spread_vol_pts", "derivs.nav.opt_wing_skew", "derivs.nav.opt_max_pain_usd",
-            "derivs.nav_cg.oi_usd", "derivs.nav_cg.funding_8h_pct", "derivs.nav_cg.liq_total_24h_usd",
-            "derivs.p17.oi_usd", "derivs.p17.oi_chg_24h_pct", "derivs.p17.oi_mcap_percentile",
-            "derivs.p17.funding_8h_pct", "derivs.p17.liq_total_24h_usd", "derivs.p17.liq_long_24h_usd",
-            "derivs.p17.liq_short_24h_usd", "derivs.p17.taker_buy_pct",
-            "derivs.nav.cmc_funding_8h_avg_pct", "derivs.nav.cmc_liq_total_24h_usd",
+          ["3. Derivatives, Multi-TF Perp CVD & Options (OKX / Deribit)", secs.derivs, [
+            "derivs.okx.perp_price_usd", "derivs.okx.basis_pct", "derivs.okx.oi_usd", "derivs.okx.oi_4h_delta_pct", "derivs.okx.oi_24h_delta_pct",
+            "derivs.okx.funding_8h_pct", "derivs.okx.funding_8h_pctl", "derivs.okx.long_short_account_ratio",
+            "derivs.okx.perp_cvd_15m_btc", "derivs.okx.perp_cvd_1h_btc", "derivs.okx.perp_cvd_4h_btc",
+            "derivs.okx.perp_cvd_24h_btc", "derivs.okx.perp_cvd_7d_btc", "derivs.okx.perp_cvd_30d_btc",
+            "derivs.deribit.perp_price_usd", "derivs.deribit.oi_usd", "derivs.deribit.funding_8h_pct",
+            "derivs.deribit.opt_dvol", "derivs.deribit.opt_dvol_pctl_1y", "derivs.deribit.opt_iv_rv_spread_vol_pts",
+            "derivs.deribit.opt_atm_iv", "derivs.deribit.opt_put_call_oi_ratio", "derivs.deribit.opt_largest_expiry",
           ]],
-          ["4. On-Chain (CoinMetrics / Algoros / Kote / P17)", secs.onchain, [
-            "onchain.nav_cm.mvrv", "onchain.nav_cm.realised_price_derived_usd", "onchain.nav_cm.live_spot_to_realised_ratio",
-            "onchain.nav_algoros.mvrv_z_score", "onchain.nav_algoros.sth_realized_price_usd", "onchain.nav_algoros.sopr",
-            "onchain.nav_algoros.sth_sopr", "onchain.nav_algoros.lth_sopr", "onchain.nav_kote.exchange_netflow_btc",
-            "onchain.nav_kote.nupl", "onchain.nav_kote.supply_in_profit_pct",
-            "onchain.p17.miner_netflow_btc", "onchain.p17.exchange_netflow_all_btc",
-            "onchain.p17.whale_exchange_deposit_btc", "onchain.p17.lth_loss_exchange_inflows_btc",
-            "onchain.p17.share_volume_in_profit_ratio",
+          ["4. On-Chain (CoinMetrics Community)", secs.onchain, null],
+          ["5. Flows (DeFiLlama Stablecoins)", secs.flows, null],
+          ["6. Macro (Yahoo / Alternative.me / FRED CSV)", secs.macro, null],
+          ["7. Bitcoin Network (mempool.space + blockstream.info)", secs.network, [
+            "network.mempool.fee_fastest_sat_vb", "network.mempool.fee_hour_sat_vb", "network.mempool.mempool_tx_count",
+            "network.mempool.hashrate_eh_s", "network.mempool.difficulty_est_change_pct",
+            "network.canary.tip_mempool_height", "network.canary.tip_blockstream_height", "network.canary.tip_split_alert",
           ]],
-          ["5. Flows (P02 vs P17)", secs.flows, null],
-          ["6. Macro (P02 vs P17)", secs.macro, [
-            "macro.nav.dxy", "macro.nav.us10y_pct", "macro.nav.real10y_pct", "macro.nav.vix", "macro.nav.spx",
-            "macro.nav.net_liquidity_usd_b", "macro.nav.hy_oas_pct", "macro.nav.btc_spx_corr_60d",
-            "macro.nav.fear_greed_index", "macro.p17.fear_greed_index", "macro.nav.usd_calendar_status",
-            "macro.nav.usd_calendar_next_high_utc", "macro.nav.catalyst_shock_active",
-          ]],
-          ["7. Network (P02)", secs.network, [
-            "network.nav.fee_fastest_sat_vb", "network.nav.fee_hour_sat_vb", "network.nav.mempool_tx_count",
-            "network.nav.hashrate_eh_s", "network.nav.difficulty_est_change_pct",
-            "network.nav.tip_mempool_height", "network.nav.tip_blockstream_height", "network.nav.tip_split_alert",
-          ]],
-          ["8. Reference P03 (OKX Non-Circular)", secs.reference_p03, null],
         ];
 
         for (const [heading, secData, keys] of keyGroups) {
@@ -486,7 +370,7 @@
         }
 
         const news = secs.news || {};
-        lines.push("", "## 9. News Radar (P07 · Verbatim Upstream · NOT_VERIFIED_BY_COLLECTOR)");
+        lines.push("", "## 8. Direct RSS/Atom News (Verbatim · NOT_VERIFIED_BY_COLLECTOR)");
         for (const [k, env] of Object.entries(news.metrics || {}).sort()) {
           lines.push(metricLine(k, env));
           includedCount += 1;
@@ -502,9 +386,9 @@
         lines.push(
           "",
           "## Data Reading Rules",
-          "- Use strictly the facts above. Never blend or average separate vendor namespaces (nav, nav_cg, p17, p07, p03).",
+          "- Use strictly the facts above. Never blend or average separate venue/provider namespaces.",
           "- Do not substitute 0 for null/MISSING values or ignore STALE/CONFLICT statuses.",
-          "- Treat P07 news items as unverified upstream text; do not treat syndicated duplicates as independent confirmation.",
+          "- Treat RSS items as unverified verbatim feed text.",
           "- Report all timestamps using UTC and SGT (UTC+08:00) only."
         );
         return lines.join("\n");
@@ -518,15 +402,10 @@
         field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
         document.body.appendChild(field);
         field.select();
-        try {
-          return document.execCommand("copy");
-        } catch {
-          return false;
-        } finally {
+        try { return document.execCommand("copy"); } catch { return false; }
+        finally {
           field.remove();
-          if (prevFocus && typeof prevFocus.focus === "function") {
-            prevFocus.focus({ preventScroll: true });
-          }
+          if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus({ preventScroll: true });
         }
       }
 
@@ -542,9 +421,7 @@
         void btn.offsetWidth;
         btn.setAttribute(ok ? "data-copied" : "data-failed", "");
         btn.textContent = ok ? "✓ Copied" : "✕ Failed";
-        requestAnimationFrame(() => {
-          if (tip) tip.textContent = msg;
-        });
+        requestAnimationFrame(() => { if (tip) tip.textContent = msg; });
         copyTimers.set(btn, setTimeout(() => {
           btn.removeAttribute("data-copied");
           btn.removeAttribute("data-failed");
@@ -562,11 +439,8 @@
           }
           reportCopyStatus(btn, defaultLabel, true, okMsg);
         } catch {
-          if (legacyCopy(text)) {
-            reportCopyStatus(btn, defaultLabel, true, okMsg);
-          } else {
-            reportCopyStatus(btn, defaultLabel, false, "Copy failed");
-          }
+          if (legacyCopy(text)) reportCopyStatus(btn, defaultLabel, true, okMsg);
+          else reportCopyStatus(btn, defaultLabel, false, "Copy failed");
         }
       }
 
@@ -640,12 +514,11 @@
         for (const [sid, sp] of Object.entries(pkt.spokes || {})) {
           const card = el("div", "card");
           const head = el("div", "card-head");
-          head.appendChild(el("span", "card-title", `${sid.toUpperCase()} · ${sp.name}`));
+          head.appendChild(el("span", "card-title", `${sid} · ${sp.name}`));
           head.appendChild(statusPill(sp.status));
           card.appendChild(head);
           card.appendChild(el("div", "card-meta mono", `built: ${dualFromIso(sp.built_at_utc)}`));
-          card.appendChild(el("div", "card-meta mono",
-            `age: ${sp.age_h ?? "—"}h / max ${sp.max_age_h}h · ref: ${sp.upstream_version_or_batch ?? "—"}`));
+          card.appendChild(el("div", "card-meta mono", `age: ${sp.age_h ?? "—"}h / max ${sp.max_age_h}h`));
           const c = sp.metrics_counts || {};
           const counts = el("div", "counts mono");
           counts.appendChild(el("span", "", `OK:${c.ok ?? 0}`));
@@ -653,9 +526,7 @@
           counts.appendChild(el("span", "", `MISSING:${c.missing ?? 0}`));
           counts.appendChild(el("span", "", `CONFLICT:${c.conflict ?? 0}`));
           card.appendChild(counts);
-          if (sp.reasons && sp.reasons.length) {
-            card.appendChild(el("div", "card-meta", `reasons: ${sp.reasons.join("; ")}`));
-          }
+          if (sp.reasons && sp.reasons.length) card.appendChild(el("div", "card-meta", `reasons: ${sp.reasons.join("; ")}`));
           grid.appendChild(card);
         }
 
@@ -686,9 +557,7 @@
           opt.value = secName;
           secSel.appendChild(opt);
           const mMap = secName === "news" ? (secData.metrics || {}) : secData;
-          for (const [key, env] of Object.entries(mMap || {})) {
-            allRows.push({ section: secName, key, env });
-          }
+          for (const [key, env] of Object.entries(mMap || {})) allRows.push({ section: secName, key, env });
         }
         allRows.sort((a, b) => a.key.localeCompare(b.key));
         renderMetrics();
@@ -702,7 +571,7 @@
         ];
         if (!rows.length) {
           const tr = document.createElement("tr");
-          const td = el("td", "card-meta", "No news items available (P07 may be offline or empty).");
+          const td = el("td", "card-meta", "No news items available.");
           td.colSpan = 4;
           tr.appendChild(td);
           newsBody.appendChild(tr);
@@ -731,29 +600,19 @@
       document.getElementById("status-filter").addEventListener("change", renderMetrics);
       document.getElementById("search-input").addEventListener("input", renderMetrics);
       document.getElementById("copy-packet-btn").addEventListener("click", (e) => {
-        if (!lastPacket) {
-          reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");
-          return;
-        }
+        if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");
         copyText(e.currentTarget, "Copy data packet", formatAiDataPacket(lastPacket), "AI packet copied");
       });
       document.getElementById("copy-json-btn").addEventListener("click", (e) => {
-        if (!lastPacket) {
-          reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");
-          return;
-        }
+        if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");
         copyText(e.currentTarget, "Copy JSON", JSON.stringify(lastPacket, null, 2), "Raw JSON copied");
       });
 
       fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
-        .then((r) => {
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return r.json();
-        })
+        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
         .then(render)
         .catch((err) => {
-          const box = el("div", "error-box", `Failed to load data/master_packet_v1.json: ${err.message}`);
-          document.getElementById("error-host").appendChild(box);
+          document.getElementById("error-host").appendChild(el("div", "error-box", `Failed to load data/master_packet_v1.json: ${err.message}`));
           document.getElementById("subtitle").textContent = "Data feed unavailable";
         });
     })();

@@ -1,54 +1,39 @@
-# P02.1 — BTC Data Packet Hub & MCP (`master_packet_v1`)
+# M1 — BTC Master Data Packet Hub & MCP (`master_packet_v1`)
 
 - **Repository:** https://github.com/aikeluargalee-tech/btc-data-packet-hub
 - **GitHub Pages Viewer:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/
 - **Public JSON Feed:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/data/master_packet_v1.json
-- **Schedule:** Hourly GitHub Actions build at `:41 UTC` (`cron: "41 * * * *"`), staggered after upstream spokes.
+- **Public Schema:** https://aikeluargalee-tech.github.io/btc-data-packet-hub/schema/master_packet_v1.schema.json
+- **Schedule:** Hourly GitHub Actions build at `:41 UTC` (`:41 SGT`), plus manual `workflow_dispatch`.
 
-Thin, read-only, pure-stdlib normalizer and optional read-only `stdio` MCP facade unifying:
-- **P02** (`BTC-AI-Navigator` — `metrics.json`)
-- **P17** (`btc-coinglass-snapshot` — `data/latest.json`)
-- **P07** (`btc-news-radar` — `data/collector_status.json`, `data/source_health.json`, `data/latest_news.json`)
-- **P03** (optional non-circular `BTC-GATE-Protocol` reference — `pack.json`, `metrics.json`)
+**100% standalone, zero-API-key, pure Python 3 stdlib** canonical BTC telemetry hub and read-only `stdio` MCP server. Collects directly from primary public endpoints with **zero upstream project dependencies**:
+- **Spot & Structure (`binance_spot`, `spot_venues`):** Binance Vision (`15m`, `1h`, `4h`, `1d` closed UTC klines, L2 depth, multi-timeframe Spot CVD `15m` / `1h` / `4h` / `24h` / `7d` / `30d`, `24h` / `7d` / `30d` Volume Profiles, VWAPs, 7-bar fractals, `15m` flow/absorption proxies), Coinbase (`BTC-USD` + 24h rolling premium), Kraken (`XBTUSD`), OKX (`BTC-USDT` + L2 depth).
+- **Derivatives & Options (`okx_market`, `deribit_options`):** OKX `BTC-USDT-SWAP` (OI, 4h/24h OI deltas, funding + 90d percentile, basis, long/short ratio, multi-timeframe Perp CVD `15m` / `1h` / `4h` / `24h` / `7d` / `30d`), Deribit (`BTC-PERPETUAL`, DVOL + percentile, IV-RV spread, 25d wing skew, put/call OI, max pain).
+- **Bitcoin Network (`bitcoin_network`):** `mempool.space` + `blockstream.info` (fees, mempool, difficulty retarget, hashrate, dual-provider chain-split tip canary).
+- **On-Chain & Macro (`onchain_macro`):** CoinMetrics Community (`MVRV`, derived realised price, active addresses, issuance), DeFiLlama Stablecoins, Alternative.me Fear & Greed (numeric only), Yahoo Finance (`DXY`, `US10Y`, `VIX`, `SPX`, 60d BTC-SPX corr, 252d BTC/Gold Z52), and optional FRED public CSV (`DFII10`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `HY OAS`, `ECB DFR`).
+- **News (`news_rss`):** Direct public T1/T2 RSS/Atom feeds (Federal Reserve, SEC, Bitcoin Core, Bitcoin Optech, Cloudflare Status, CoinDesk) parsed via stdlib XML with `NOT_VERIFIED_BY_COLLECTOR` and future-scheduled item separation.
 
 ## Non-Negotiable Rules
-- **Zero upstream edits:** never modifies P02, P17, P07, or P03; never re-scrapes exchanges or stores API keys.
-- **Strict non-blending:** vendors stay in separate namespaces (`nav`, `nav_cg`, `p17`, `p07`, `p03`); drift is checked only when scopes match and timestamps align.
-- **Fail-closed:** missing values are `null` (`MISSING`), out-of-bounds values are `CONFLICT`, and healthy spokes still return `OK` if another spoke fails.
+- **Zero upstream project dependencies:** collects directly from primary public endpoints with zero API keys.
+- **Strict non-blending:** venues and providers stay in separate namespaces (`binance`, `okx`, `deribit`, `coinbase`, `kraken`, `coinmetrics`, `defillama`, `yahoo`, `fred`, `mempool`, `blockstream`, `rss`); drift is checked only when scopes match and timestamps align.
+- **Fail-closed:** missing values are `null` (`MISSING`), out-of-bounds values are `CONFLICT`, and healthy sources still return `OK` if another source fails.
 - **Content hash & `pack_no`:** `content_hash` (`sha256:...`) hashes normalized data excluding volatile clocks (`generated_at_*`, `age_h`). `pack_no` increments only when `content_hash` changes (`upstream_unchanged: false`).
 - **Zero judgement words:** pure factual telemetry only (`bullish`, `bearish`, `buy`, `sell`, `verdict`, `long_buildup`, etc. excluded).
 - **Timezone policy:** all timestamps use **UTC** and **SGT (`UTC+08:00`)** only.
 
-## Quick Start (Phase 1 — Pure Python 3 Stdlib)
+## Quick Start (CLI — Pure Python 3 Stdlib)
 ```powershell
 python -m btc_packet_hub build --out data/master_packet_v1.json
 python -m btc_packet_hub validate data/master_packet_v1.json
 python -m btc_packet_hub health data/master_packet_v1.json
-python -m btc_packet_hub get-metric data/master_packet_v1.json derivs.p17.oi_usd
+python -m btc_packet_hub get-metric data/master_packet_v1.json spot_flow.binance.spot_cvd_1h_btc
 pytest
 ```
 
-Add `--no-p03` to omit the optional P03 reference spoke, or `--offline-dir tests/fixtures` to run offline.
-
 ## Quick Start (Phase 2 — Read-Only MCP Server)
-Install the optional MCP SDK into an isolated virtual environment:
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -e ".[mcp]"
-```
-MCP host configuration (`stdio` transport, stderr-only logging, `readOnlyHint: true`):
-```json
-{
-  "mcpServers": {
-    "btc-data-packet-hub": {
-      "command": "C:\\Users\\aikel\\.gemini\\antigravity\\scratch\\btc-data-packet-hub\\.venv\\Scripts\\python.exe",
-      "args": [
-        "-m", "btc_packet_hub.mcp_server",
-        "--packet", "C:\\Users\\aikel\\.gemini\\antigravity\\scratch\\btc-data-packet-hub\\data\\master_packet_v1.json"
-      ]
-    }
-  }
-}
 ```
 Tools exposed: `get_snapshot(section?)`, `get_metric(key)`, `get_health()`, `list_metrics(section?, prefix?, status?)`.
 Resources exposed: `packet://master/v1`, `packet://master/v1/health`.

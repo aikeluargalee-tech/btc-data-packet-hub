@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "btc-data-packet-hub"
 version = "1.0.0"
-description = "P02.1 read-only BTC data packet normalizer (master_packet_v1) and thin stdio MCP facade."
+description = "M1 standalone BTC Master Data Packet Hub (master_packet_v1) and read-only stdio MCP facade."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

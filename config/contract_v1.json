@@ -1,63 +1,120 @@
 {
   "schema_name": "master_packet_v1",
   "schema_version": "1.0.0",
+  "hub_name": "M1: BTC Master Data Packet Hub & MCP",
   "sources": {
-    "p02": {
-      "name": "BTC-AI-Navigator",
-      "metrics_url": "https://aikeluargalee-tech.github.io/BTC-AI-Navigator/metrics.json",
-      "dashboard_url": "https://aikeluargalee-tech.github.io/BTC-AI-Navigator/",
+    "binance_spot": {
+      "name": "Binance Vision Public Spot",
+      "urls": [
+        "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",
+        "https://data-api.binance.vision/api/v3/klines",
+        "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=100"
+      ],
       "required": true
     },
-    "p17": {
-      "name": "btc-coinglass-snapshot",
-      "latest_url": "https://aikeluargalee-tech.github.io/btc-coinglass-snapshot/data/latest.json",
-      "dashboard_url": "https://aikeluargalee-tech.github.io/btc-coinglass-snapshot/",
+    "okx_market": {
+      "name": "OKX Public Spot & Perpetual Swap",
+      "urls": [
+        "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
+        "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT-SWAP",
+        "https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP",
+        "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP",
+        "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract"
+      ],
       "required": true
     },
-    "p07": {
-      "name": "btc-news-radar",
-      "status_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/collector_status.json",
-      "health_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/source_health.json",
-      "latest_url": "https://aikeluargalee-tech.github.io/btc-news-radar/data/latest_news.json",
-      "dashboard_url": "https://aikeluargalee-tech.github.io/btc-news-radar/",
+    "deribit_options": {
+      "name": "Deribit Public Perp & Options",
+      "urls": [
+        "https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL",
+        "https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&resolution=1D",
+        "https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option"
+      ],
       "required": true
     },
-    "p03": {
-      "name": "BTC-GATE-Protocol",
-      "pack_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/pack.json",
-      "metrics_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/metrics.json",
-      "dashboard_url": "https://aikeluargalee-tech.github.io/BTC-GATE-Protocol/",
+    "spot_venues": {
+      "name": "Coinbase & Kraken Public Spot",
+      "urls": [
+        "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
+        "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600",
+        "https://api.kraken.com/0/public/Ticker?pair=XBTUSD"
+      ],
+      "required": false
+    },
+    "bitcoin_network": {
+      "name": "mempool.space & blockstream.info",
+      "urls": [
+        "https://mempool.space/api/v1/fees/recommended",
+        "https://mempool.space/api/mempool",
+        "https://mempool.space/api/v1/difficulty-adjustment",
+        "https://mempool.space/api/v1/mining/hashrate/1m",
+        "https://mempool.space/api/blocks/tip/height",
+        "https://mempool.space/api/blocks/tip/hash",
+        "https://blockstream.info/api/blocks/tip/height",
+        "https://blockstream.info/api/blocks/tip/hash"
+      ],
+      "required": true
+    },
+    "onchain_macro": {
+      "name": "CoinMetrics Community, DeFiLlama, Alternative.me, Yahoo, FRED CSV",
+      "urls": [
+        "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics",
+        "https://stablecoins.llama.fi/stablecoincharts/all",
+        "https://api.alternative.me/fng/?limit=2&format=json",
+        "https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB",
+        "https://fred.stlouisfed.org/graph/fredgraph.csv"
+      ],
+      "required": false
+    },
+    "news_rss": {
+      "name": "Direct Public BTC & Macro RSS/Atom Feeds",
+      "urls": [
+        "https://www.federalreserve.gov/feeds/press_all.xml",
+        "https://www.sec.gov/news/pressreleases.rss",
+        "https://bitcoincore.org/en/rss.xml",
+        "https://bitcoinops.org/feed.xml",
+        "https://www.cloudflarestatus.com/history.rss",
+        "https://www.coindesk.com/arc/outboundfeeds/rss/"
+      ],
       "required": false
     }
   },
+  "rss_feeds": [
+    { "source_id": "fed_press", "name": "Federal Reserve Press Releases", "tier": "T1", "url": "https://www.federalreserve.gov/feeds/press_all.xml" },
+    { "source_id": "sec_press", "name": "US SEC Press Releases", "tier": "T1", "url": "https://www.sec.gov/news/pressreleases.rss" },
+    { "source_id": "bitcoin_core", "name": "Bitcoin Core Announcements", "tier": "T1", "url": "https://bitcoincore.org/en/rss.xml" },
+    { "source_id": "bitcoin_optech", "name": "Bitcoin Optech Newsletter", "tier": "T1", "url": "https://bitcoinops.org/feed.xml" },
+    { "source_id": "cloudflare_status", "name": "Cloudflare Status", "tier": "T1", "url": "https://www.cloudflarestatus.com/history.rss" },
+    { "source_id": "coindesk_rss", "name": "CoinDesk RSS", "tier": "T2", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/" }
+  ],
   "spoke_max_age_h": {
-    "p02": 2.0,
-    "p17": 8.0,
-    "p07": 1.0,
-    "p03": 28.0
+    "binance_spot": 2.0,
+    "okx_market": 2.0,
+    "deribit_options": 2.0,
+    "spot_venues": 2.0,
+    "bitcoin_network": 2.0,
+    "onchain_macro": 96.0,
+    "news_rss": 2.0
   },
   "metric_max_age_h": {
     "live_snapshot": 2.0,
-    "hourly": 8.0,
+    "closed_15m": 1.5,
     "closed_1h": 4.0,
     "closed_4h": 10.0,
     "closed_1d": 52.0,
-    "onchain_daily": 72.0,
+    "onchain_daily": 96.0,
     "tradfi_bday": 120.0,
     "weekly": 240.0,
-    "news_cycle": 1.0,
-    "event_schedule": 720.0
+    "news_cycle": 2.0
   },
   "future_skew_s": 600,
   "news_future_cutoff_s": 300,
   "news_recent_limit": 25,
   "crosschecks": {
-    "cg_oi_usd": { "max_gap_h": 6.0, "warn_abs_pct": 3.0 },
-    "cg_funding_8h": { "max_gap_h": 6.0, "warn_abs_bps": 0.5 },
-    "cg_liq_24h_usd": { "max_gap_h": 2.0, "warn_abs_pct": 15.0 },
-    "spot_p02_vs_p17": { "max_gap_h": 1.0, "warn_abs_pct": 0.5 },
-    "spot_p02_vs_p03": { "max_gap_h": 1.0, "warn_abs_pct": 0.5 },
-    "fear_greed_p02_vs_p17": { "max_gap_h": 24.0, "warn_abs_diff": 5.0 },
-    "macro_dxy_p02_vs_p03": { "max_gap_h": 24.0, "warn_abs_pct": 0.5 }
+    "spot_binance_vs_okx": { "max_gap_h": 0.25, "warn_abs_pct": 0.5 },
+    "spot_binance_vs_coinbase": { "max_gap_h": 0.25, "warn_abs_pct": 0.5 },
+    "spot_binance_vs_kraken": { "max_gap_h": 0.25, "warn_abs_pct": 0.5 },
+    "funding_okx_vs_deribit": { "max_gap_h": 0.5, "warn_abs_bps": 1.0 },
+    "spot_cvd_1h_15m_vs_1h": { "max_gap_h": 1.0, "warn_abs_pct": 25.0 }
   }
 }

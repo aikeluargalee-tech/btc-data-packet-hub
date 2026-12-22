@@ -1,9 +1,12 @@
-"""Zero-judgement neutrality tests."""
+"""Zero-judgement neutrality & standalone independence tests for M1."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from test_collectors import _build
+
 from btc_packet_hub.neutrality import find_judgement_terms, scan_packet_neutrality
-from btc_packet_hub.normalize import build_master_packet
 
 
 def test_scanner_catches_banned_terms() -> None:
@@ -14,19 +17,37 @@ def test_scanner_catches_banned_terms() -> None:
     assert "buy" in find_judgement_terms("buy_signal")
     assert "sell" in find_judgement_terms("should sell now")
     assert find_judgement_terms("timestamp_ok_btc_all_venues") == []
-    assert find_judgement_terms("derivs.p17.taker_buy_pct") == []
+    assert find_judgement_terms("spot_flow.binance.last_1d_taker_buy_ratio_pct") == []
 
 
-def test_full_packet_passes_zero_judgement_lint(fixtures_raw: dict) -> None:
-    pkt = build_master_packet(
-        p02_payload=fixtures_raw["p02"],
-        p17_payload=fixtures_raw["p17"],
-        p07_status=fixtures_raw["p07_status"],
-        p07_health=fixtures_raw["p07_health"],
-        p07_latest=fixtures_raw["p07_latest"],
-        p03_pack=fixtures_raw["p03_pack"],
-        p03_metrics=fixtures_raw["p03_metrics"],
-        now_ts=1797912000.0,
+def test_full_packet_passes_zero_judgement_lint(primary_bundle: dict) -> None:
+    pkt = _build(primary_bundle)
+    assert scan_packet_neutrality(pkt) == []
+
+
+def test_zero_upstream_project_dependencies() -> None:
+    root = Path(__file__).resolve().parents[1]
+    forbidden = (
+        "BTC-AI-Navigator",
+        "btc-coinglass-snapshot",
+        "btc-news-radar",
+        "BTC-GATE-Protocol",
+        "p02_nav",
+        "p17_coinglass",
+        "p07_news",
+        "p03_gate",
     )
-    violations = scan_packet_neutrality(pkt)
-    assert violations == [], f"Judgement violations found: {violations}"
+    files = list((root / "src").rglob("*.py")) + [
+        root / "config/contract_v1.json",
+        root / "schema/master_packet_v1.schema.json",
+        root / "index.html",
+        root / "README.md",
+        root / ".github/workflows/build.yml",
+    ]
+    hits: list[tuple[str, str]] = []
+    for p in files:
+        txt = p.read_text(encoding="utf-8")
+        for term in forbidden:
+            if term.lower() in txt.lower():
+                hits.append((str(p.relative_to(root)), term))
+    assert hits == [], f"Forbidden upstream project references remain: {hits}"

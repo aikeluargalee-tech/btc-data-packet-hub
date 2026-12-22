@@ -20,9 +20,21 @@ def is_finite_number(value: Any) -> bool:
 
 
 def num_or_none(value: Any) -> float | None:
-    if not is_finite_number(value):
+    if isinstance(value, bool) or value is None:
         return None
-    return float(value)
+    if isinstance(value, (int, float)):
+        f = float(value)
+        return f if math.isfinite(f) else None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+        except ValueError:
+            return None
+        return f if math.isfinite(f) else None
+    return None
 
 
 def int_or_none(value: Any) -> int | None:

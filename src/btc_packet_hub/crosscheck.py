@@ -1,4 +1,4 @@
-"""Timing-gated, strictly non-blended cross-vendor drift checks."""
+"""Timing-gated, strictly non-blended cross-venue drift checks for M1."""
 
 from __future__ import annotations
 
@@ -84,18 +84,11 @@ def _run_check(
         else:
             base["status"] = "OK"
     elif mode == "bps_from_pct":
-        # Both funding rates are % per 8h; 0.01% == 1.0 bps.
         diff_bps = round((rf - lf) * 100.0, 3)
         base["diff_bps"] = diff_bps
         if abs(diff_bps) >= threshold:
             base["status"] = "CONFLICT"
             base["reason"] = f"abs_diff_{abs(diff_bps):.3f}bps_gte_{threshold:.3f}bps"
-        else:
-            base["status"] = "OK"
-    elif mode == "abs":
-        if abs(diff) >= threshold:
-            base["status"] = "CONFLICT"
-            base["reason"] = f"abs_diff_{abs(diff):.2f}_gte_{threshold:.2f}"
         else:
             base["status"] = "OK"
     else:
@@ -107,69 +100,11 @@ def _run_check(
 def build_cross_checks(sections: dict[str, Any], cfg: dict[str, Any]) -> list[dict[str, Any]]:
     xc = cfg.get("crosschecks") or {}
     specs = [
-        (
-            "cg_oi_usd",
-            "derivs.nav_cg.oi_usd",
-            "derivs.p17.oi_usd",
-            "pct",
-            "warn_abs_pct",
-            "USD",
-            "btc_all_venues",
-        ),
-        (
-            "cg_funding_8h",
-            "derivs.nav_cg.funding_8h_pct",
-            "derivs.p17.funding_8h_pct",
-            "bps_from_pct",
-            "warn_abs_bps",
-            "pct_per_8h",
-            "btc_all_venues",
-        ),
-        (
-            "cg_liq_24h_usd",
-            "derivs.nav_cg.liq_total_24h_usd",
-            "derivs.p17.liq_total_24h_usd",
-            "pct",
-            "warn_abs_pct",
-            "USD",
-            "btc_all_venues",
-        ),
-        (
-            "spot_p02_vs_p17",
-            "spot_flow.nav.spot_binance_usd",
-            "spot_flow.p17.price_usd",
-            "pct",
-            "warn_abs_pct",
-            "USD",
-            "binance_btcusdt",
-        ),
-        (
-            "spot_p02_vs_p03",
-            "spot_flow.nav.spot_okx_usd",
-            "reference_p03.p03.live_price_okx_usd",
-            "pct",
-            "warn_abs_pct",
-            "USD",
-            "okx_btc_usdt",
-        ),
-        (
-            "fear_greed_p02_vs_p17",
-            "macro.nav.fear_greed_index",
-            "macro.p17.fear_greed_index",
-            "abs",
-            "warn_abs_diff",
-            "index_0_100",
-            "global_btc_sentiment",
-        ),
-        (
-            "macro_dxy_p02_vs_p03",
-            "macro.nav.dxy",
-            "reference_p03.p03.dxy",
-            "pct",
-            "warn_abs_pct",
-            "index_pts",
-            "yahoo_dxy",
-        ),
+        ("spot_binance_vs_okx", "spot_flow.binance.spot_usd", "spot_flow.okx.spot_usd", "pct", "warn_abs_pct", "USD", "btcusdt_spot"),
+        ("spot_binance_vs_coinbase", "spot_flow.binance.spot_usd", "spot_flow.coinbase.spot_usd", "pct", "warn_abs_pct", "USD", "btc_spot_vs_usd"),
+        ("spot_binance_vs_kraken", "spot_flow.binance.spot_usd", "spot_flow.kraken.spot_usd", "pct", "warn_abs_pct", "USD", "btc_spot_vs_usd"),
+        ("funding_okx_vs_deribit", "derivs.okx.funding_8h_pct", "derivs.deribit.funding_8h_pct", "bps_from_pct", "warn_abs_bps", "pct_per_8h", "perp_8h_funding"),
+        ("spot_cvd_1h_15m_vs_1h", "spot_flow.binance.spot_cvd_1h_btc", "spot_flow.binance.spot_cvd_1h_1hbars_btc", "pct", "warn_abs_pct", "BTC", "binance_spot_1h_cvd_reconcile"),
     ]
     out: list[dict[str, Any]] = []
     for check_id, lkey, rkey, mode, thresh_key, unit, scope_note in specs:
@@ -180,9 +115,9 @@ def build_cross_checks(sections: dict[str, Any], cfg: dict[str, Any]) -> list[di
                 left_key=lkey,
                 right_key=rkey,
                 sections=sections,
-                max_gap_h=float(c.get("max_gap_h", 6.0)),
+                max_gap_h=float(c.get("max_gap_h", 0.5)),
                 mode=mode,
-                threshold=float(c.get(thresh_key, 3.0)),
+                threshold=float(c.get(thresh_key, 0.5)),
                 unit=unit,
                 scope_note=scope_note,
             )

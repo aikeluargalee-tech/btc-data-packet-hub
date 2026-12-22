@@ -1,4 +1,4 @@
-"""Phase 2: Thin read-only stdio MCP server wrapping master_packet_v1.json.
+"""Phase 2: Thin read-only stdio MCP server for M1: BTC Master Data Packet Hub.
 
 Design rules:
 - Pure read-only (no writes, no scraping, no subprocesses).
@@ -190,7 +190,7 @@ def build_mcp_server(service: PacketService) -> Any:
             "Optional dependency 'mcp' is not installed. Run: pip install -e '.[mcp]'"
         ) from exc
 
-    mcp = FastMCP("btc-data-packet-hub")
+    mcp = FastMCP("m1-btc-master-packet-hub")
     ro_annotations = ToolAnnotations(
         readOnlyHint=True,
         destructiveHint=False,
@@ -246,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    parser = argparse.ArgumentParser(description="P02.1 read-only stdio MCP server for master_packet_v1.")
+    parser = argparse.ArgumentParser(description="M1 read-only stdio MCP server for master_packet_v1.")
     parser.add_argument(
         "--packet",
         default=str(Path(__file__).resolve().parents[2] / "data" / "master_packet_v1.json"),

@@ -1,4 +1,4 @@
-"""Read-only HTTP and local-fixture JSON loader with public-HTTPS validation,
+"""Read-only HTTP and local-fixture loader with public-HTTPS validation,
 bounded retries/backoff, response size cap, and SHA-256 payload digests.
 """
 
@@ -17,12 +17,12 @@ from typing import Any
 
 from btc_packet_hub.timefmt import UTC
 
-HTTP_TIMEOUT_S = 15
+HTTP_TIMEOUT_S = 12
 MAX_RESPONSE_BYTES = 8_000_000
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_S = 0.5
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
-USER_AGENT = "btc-data-packet-hub/1.0 (+https://github.com/aikeluargalee-tech/btc-data-packet-hub)"
+USER_AGENT = "M1-BTC-Master-Packet-Hub/1.0 (+https://github.com/aikeluargalee-tech/btc-data-packet-hub)"
 
 
 def validate_public_https_url(url: str | None) -> tuple[bool, str | None]:
@@ -61,16 +61,17 @@ def combine_digests(digests: list[str | None]) -> str | None:
     return sha256_prefixed("|".join(parts).encode("utf-8"))
 
 
-def fetch_json_with_meta(
+def fetch_bytes_with_meta(
     url: str,
     *,
     timeout_s: int = HTTP_TIMEOUT_S,
-    cache_bust: bool = True,
+    cache_bust: bool = False,
     max_attempts: int = MAX_ATTEMPTS,
     max_bytes: int = MAX_RESPONSE_BYTES,
     backoff_base_s: float = BACKOFF_BASE_S,
-) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """Return (parsed_dict_or_None, error_or_None, sha256_digest_or_None)."""
+    accept: str = "*/*",
+) -> tuple[bytes | None, str | None, str | None]:
+    """Fetch public HTTPS bytes with retry/backoff, size cap, and sha256 digest."""
     ok, url_err = validate_public_https_url(url)
     if not ok:
         return None, url_err, None
@@ -81,7 +82,6 @@ def fetch_json_with_meta(
         target = f"{target}{sep}_cb={int(dt.datetime.now(UTC).timestamp())}"
 
     last_err: str | None = None
-    raw_bytes: bytes | None = None
     attempts = max(1, int(max_attempts))
 
     for attempt in range(1, attempts + 1):
@@ -89,7 +89,7 @@ def fetch_json_with_meta(
             target,
             headers={
                 "User-Agent": USER_AGENT,
-                "Accept": "application/json",
+                "Accept": accept,
                 "Cache-Control": "no-cache",
             },
             method="GET",
@@ -106,8 +106,7 @@ def fetch_json_with_meta(
                 buf = resp.read(max_bytes + 1)
                 if len(buf) > max_bytes:
                     return None, f"Response exceeds max_bytes ({max_bytes})", None
-                raw_bytes = buf
-                break
+                return buf, None, sha256_prefixed(buf)
         except urllib.error.HTTPError as exc:
             last_err = f"HTTP {exc.code}"
             if exc.code in RETRYABLE_HTTP_CODES and attempt < attempts:
@@ -121,34 +120,42 @@ def fetch_json_with_meta(
                 continue
             return None, last_err, None
 
-    if raw_bytes is None:
-        return None, last_err or "Fetch failed", None
+    return None, last_err or "Fetch failed", None
 
-    digest = sha256_prefixed(raw_bytes)
+
+def fetch_json_with_meta(
+    url: str,
+    *,
+    timeout_s: int = HTTP_TIMEOUT_S,
+    cache_bust: bool = False,
+    max_attempts: int = MAX_ATTEMPTS,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+    backoff_base_s: float = BACKOFF_BASE_S,
+) -> tuple[Any, str | None, str | None]:
+    """Fetch JSON (object or array) with retries, size cap, and sha256 digest."""
+    raw_bytes, err, digest = fetch_bytes_with_meta(
+        url,
+        timeout_s=timeout_s,
+        cache_bust=cache_bust,
+        max_attempts=max_attempts,
+        max_bytes=max_bytes,
+        backoff_base_s=backoff_base_s,
+        accept="application/json",
+    )
+    if raw_bytes is None:
+        return None, err, digest
     try:
         parsed = json.loads(raw_bytes.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return None, f"Invalid JSON: {exc}", digest
-    if not isinstance(parsed, dict):
-        return None, "Expected top-level JSON object", digest
     return parsed, None, digest
-
-
-def fetch_json_url(
-    url: str,
-    *,
-    timeout_s: int = HTTP_TIMEOUT_S,
-    cache_bust: bool = True,
-) -> tuple[dict[str, Any] | None, str | None]:
-    data, err, _ = fetch_json_with_meta(url, timeout_s=timeout_s, cache_bust=cache_bust)
-    return data, err
 
 
 def read_json_with_meta(
     path: Path,
     *,
     max_bytes: int = MAX_RESPONSE_BYTES,
-) -> tuple[dict[str, Any] | None, str | None, str | None]:
+) -> tuple[Any, str | None, str | None]:
     try:
         raw_bytes = path.read_bytes()
     except OSError as exc:
@@ -160,14 +167,16 @@ def read_json_with_meta(
         parsed = json.loads(raw_bytes.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return None, f"Invalid JSON: {exc}", digest
-    if not isinstance(parsed, dict):
-        return None, "Expected top-level JSON object", digest
     return parsed, None, digest
 
 
 def read_json_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     data, err, _ = read_json_with_meta(path)
-    return data, err
+    if err:
+        return None, err
+    if not isinstance(data, dict):
+        return None, "Expected top-level JSON object"
+    return data, None
 
 
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
