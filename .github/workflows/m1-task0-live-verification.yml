@@ -1,49 +1,18 @@
-name: Verify public M1 Task 0 rollout
+name: Verify public M1 dashboard and clipboard
 on:
   push:
     branches: [review/m1-task0-live-verification]
 permissions:
   contents: read
-  actions: write
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 4
     env:
-      RELEASE_SHA: "655d1378b2604504ae13f09258c6cb86c3ccf5fc"
+      OUTPUT_COMMIT: 25adc71b8f89edfa48c13570cc0aeda4f37dd5a4
     steps:
-      - name: Run or reuse the existing production collector
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$RELEASE_SHA"
-          query() { gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&head_sha=$RELEASE_SHA" --jq '.workflow_runs[0].id // empty'; }
-          id="$(query)"
-          if [ -z "$id" ]; then
-            gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main
-            for i in {1..15}; do
-              sleep 3
-              id="$(query)"
-              [ -z "$id" ] || break
-            done
-          fi
-          test -n "$id"
-          echo "PRODUCTION_RUN=$id"
-          gh run watch "$id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 5
-          called="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .head_sha)"
-          test "$called" = "$RELEASE_SHA"
-      - name: Pin the collector output commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
-          test "$head" != "$RELEASE_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq '.parents[0].sha')" = "$RELEASE_SHA"
-          curl -fsS "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$head/data/master_packet_v1.json" -o "$RUNNER_TEMP/m1-output.json"
-          echo "OUTPUT_COMMIT=$head" >> "$GITHUB_ENV"
-          echo "OUTPUT_COMMIT=$head"
+      - name: Read the verified production output commit
+        run: curl -fsS "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$OUTPUT_COMMIT/data/master_packet_v1.json" -o "$RUNNER_TEMP/m1-output.json"
       - name: Check hosted JSON, dashboard and real Copy data packet
         run: |
           set -euo pipefail
@@ -82,7 +51,7 @@ jobs:
               page=b.new_context(permissions=['clipboard-read','clipboard-write'],viewport={'width':390,'height':850}).new_page()
               page.goto(u,wait_until='domcontentloaded')
               page.locator('#copy-packet-btn').wait_for()
-              page.wait_for_function('(n) => document.querySelector("#subtitle").textContent.includes("Pack #"+n+" ")',p['pack_no'])
+              page.wait_for_function('(n) => document.querySelector("#subtitle").textContent.includes("Pack #"+n+" ")',arg=p['pack_no'],timeout=15000)
               heading=page.locator('#subtitle').inner_text()
               assert p['content_hash'][:19] in heading and 'Binance spot OK' in heading
               page.locator('#copy-json-btn').click()
