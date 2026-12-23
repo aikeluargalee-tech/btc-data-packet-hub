@@ -1,0 +1,104 @@
+name: Verify public M1 Task 0 rollout
+on:
+  push:
+    branches: [review/m1-task0-live-verification]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      RELEASE_SHA: "655d1378b2604504ae13f09258c6cb86c3ccf5fc"
+    steps:
+      - name: Run or reuse the existing production collector
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$RELEASE_SHA"
+          query() { gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&head_sha=$RELEASE_SHA" --jq '.workflow_runs[0].id // empty'; }
+          id="$(query)"
+          if [ -z "$id" ]; then
+            gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main
+            for i in {1..15}; do
+              sleep 3
+              id="$(query)"
+              [ -z "$id" ] || break
+            done
+          fi
+          test -n "$id"
+          echo "PRODUCTION_RUN=$id"
+          gh run watch "$id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 5
+          called="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .head_sha)"
+          test "$called" = "$RELEASE_SHA"
+      - name: Pin the collector output commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+          test "$head" != "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq '.parents[0].sha')" = "$RELEASE_SHA"
+          curl -fsS "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$head/data/master_packet_v1.json" -o "$RUNNER_TEMP/m1-output.json"
+          echo "OUTPUT_COMMIT=$head" >> "$GITHUB_ENV"
+          echo "OUTPUT_COMMIT=$head"
+      - name: Check hosted JSON, dashboard and real Copy data packet
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet playwright
+          python3 - <<'PY'
+          import json, os, re, shutil, time, urllib.request
+          from datetime import datetime,timezone
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          u='https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/'
+          f='data/master_packet_v1.json'
+          expect=Path(os.environ['RUNNER_TEMP'],'m1-output.json').read_bytes()
+          p=json.loads(expect)
+          for _ in range(22):
+              try:
+                  with urllib.request.urlopen(u+f+'?check='+str(time.time_ns()),timeout=6) as r:
+                      if r.read()==expect:
+                          break
+              except OSError:
+                  pass
+              time.sleep(5)
+          else:
+              raise SystemExit('Public JSON did not match output commit before timeout')
+          s=p['sections']
+          spot=s['spot_flow']['spot_flow.binance.spot_usd']
+          profile=s['structure']['structure.binance.vp7d_poc_usd']
+          heat=s['derivs']['derivs.hyperliquid.btc_liquidation_exposure_usd']
+          assert p['pack_no']>=13 and heat['status']=='MISSING' and heat['value'] is None
+          assert all(g.startswith('spot_flow.okx.l2_') for g in p['gaps']), p['gaps']
+          for tag in ['0_5pct','1pct','2pct']:
+              assert s['spot_flow'][f'spot_flow.binance.l2_imb_{tag}_pct']['status']=='OK'
+          with sync_playwright() as w:
+              chrome=shutil.which('google-chrome') or shutil.which('chromium')
+              assert chrome,'No Chrome browser executable'
+              b=w.chromium.launch(executable_path=chrome,args=['--no-sandbox'])
+              page=b.new_context(permissions=['clipboard-read','clipboard-write'],viewport={'width':390,'height':850}).new_page()
+              page.goto(u,wait_until='domcontentloaded')
+              page.locator('#copy-packet-btn').wait_for()
+              page.wait_for_function('(n) => document.querySelector("#subtitle").textContent.includes("Pack #"+n+" ")',p['pack_no'])
+              heading=page.locator('#subtitle').inner_text()
+              assert p['content_hash'][:19] in heading and 'Binance spot OK' in heading
+              page.locator('#copy-json-btn').click()
+              page.get_by_text('Raw JSON copied',exact=True).wait_for()
+              raw=page.evaluate('navigator.clipboard.readText()')
+              assert raw.encode()==expect
+              page.locator('#copy-packet-btn').click()
+              page.get_by_text('AI packet copied',exact=True).wait_for()
+              text=page.evaluate('navigator.clipboard.readText()')
+              assert f'Pack: #{p["pack_no"]}' in text and p['content_hash'][:19] in text
+              assert 'conditional liquidation exposure (USD) unavailable' in text
+              assert 'coverage' in text.lower() and '7D · POC' in text
+              assert 'at build' in text.lower() or 'at-build' in text.lower()
+              b.close()
+          age=round((datetime.now(timezone.utc)-datetime.fromisoformat(spot['as_of_utc'])).total_seconds())
+          print('M1_LIVE_VERIFIED',json.dumps({'output_commit':os.environ['OUTPUT_COMMIT'],'pack':p['pack_no'],
+            'generated_at_utc':p['generated_at_utc'],'hash':p['content_hash'],'hub':p['hub_status'],'gaps':p['gaps'],
+            'spot':spot['value'],'spot_age_s':age,'vp7d_poc':profile['value'],'copied_chars':len(text)}))
+          PY
