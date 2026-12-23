@@ -2,7 +2,7 @@
 
 Under `structure.binance.sr.`, `h1` uses the latest 72 completed hourly candles
 and `d1` the latest 120 completed UTC days. These preserve the existing search
-horizons within requests of 750 and 260. Use `spot_flow.binance.spot_usd` for the
+horizons within requests of 750 and 400. Use `spot_flow.binance.spot_usd` for the
 collector's live reference and timestamp (build clock, no exchange tick time).
 Prices are USDT, with existing USD labels retained on legacy fields.
 S/R envelope times are the latest input close at whole-second precision.
@@ -12,7 +12,7 @@ limits are 4 and 52 hours respectively. A complete window can still be stale.
 - `coverage` checks length, UTC alignment, duration, duplicates and continuity.
   Parser rejects malformed, nonfinite and inverted OHLC and prices outside
   0.01–100,000,000 per the hub price domain. Forming rows are excluded before
-  second truncation. Invalid rows and duplicates conflict. Gaps, short history
+  second truncation. Invalid rows and contradictory duplicates conflict. Gaps, short history
   and absent feeds leave dependent values missing. `result` adds missing_spot.
   Only interpret [] as no match with complete result and acceptable status.
 - `window_high/low` are raw maxima/minima, latest occurrence wins ties.

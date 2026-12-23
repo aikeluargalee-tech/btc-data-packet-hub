@@ -86,7 +86,7 @@ def collect_onchain_macro(
             "yf_tnx": "https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=1mo&interval=1d",
             "yf_vix": "https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?range=1mo&interval=1d",
             "yf_spx": "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=6mo&interval=1d",
-            "yf_gold": "https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?range=1y&interval=1d",
+            "yf_gold": "https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?range=2y&interval=1d",
         }
         for k, url in json_urls.items():
             data, err, dig = fetch_json_with_meta(url, timeout_s=10)
@@ -123,10 +123,17 @@ def collect_onchain_macro(
 
     # --- CoinMetrics Community ---
     cm_rows = (raw.get("coinmetrics") or {}).get("data") if isinstance(raw.get("coinmetrics"), dict) else []
-    cm_rows = [r for r in (cm_rows or []) if isinstance(r, dict)]
-    cm_last = cm_rows[-1] if cm_rows else {}
-    cm_30 = cm_rows[-31] if len(cm_rows) >= 31 else (cm_rows[0] if len(cm_rows) >= 2 else {})
-    cm_ts = parse_iso_utc(str(cm_last.get("time") or "")[:10]) if cm_last else None
+    daily = {}
+    for row in cm_rows or []:
+        if not isinstance(row,dict):
+            continue
+        t = parse_iso_utc(row.get("time"))
+        if t is not None and t%86400==0 and t<=now_ts:
+            daily[t] = row if daily.get(t,row)==row else {}
+    cm_ts = max(daily,default=None)
+    cm_last = daily.get(cm_ts,{})
+    cm_30 = daily.get(cm_ts-30*86400,{}) if cm_ts and all(
+        daily.get(cm_ts-i*86400) for i in range(31)) else {}
 
     cm_px = num_or_none(cm_last.get("PriceUSD"))
     cm_mvrv = num_or_none(cm_last.get("CapMVRVCur"))
@@ -155,22 +162,35 @@ def collect_onchain_macro(
 
     # --- DeFiLlama Stablecoins ---
     sc_rows = raw.get("stablecoins") if isinstance(raw.get("stablecoins"), list) else []
-    sc_pts: list[tuple[int, float]] = []
-    for r in sc_rows[-40:]:
-        if isinstance(r, dict) and r.get("date"):
-            v = num_or_none(((r.get("totalCirculatingUSD") or {}).get("peggedUSD")) or ((r.get("totalCirculating") or {}).get("peggedUSD")))
-            if v is not None:
-                sc_pts.append((int(r["date"]), v))
-    sc_ts = float(sc_pts[-1][0]) if sc_pts else None
-    sc_cur = round(sc_pts[-1][1], 2) if sc_pts else None
-    sc_7 = sc_pts[-8][1] if len(sc_pts) >= 8 else None
-    sc_30 = sc_pts[-31][1] if len(sc_pts) >= 31 else None
+    stable = {}
+    for r in sc_rows:
+        if not isinstance(r,dict):
+            continue
+        t = num_or_none(r.get("date"))
+        if t is None or t>now_ts:
+            continue
+        value = None
+        for field in ("totalCirculatingUSD","totalCirculating"):
+            row = r.get(field)
+            if isinstance(row,dict) and "peggedUSD" in row:
+                value = num_or_none(row["peggedUSD"])
+                break
+        stable[t] = value if stable.get(t,value)==value else None
+    sc_ts = max(stable,default=None)
+    sc_cur = stable.get(sc_ts)
+
+    def previous(days):
+        if sc_ts and all(stable.get(sc_ts-i*86400) is not None for i in range(days+1)):
+            return stable[sc_ts-days*86400]
+        return None
+
+    sc_7, sc_30 = previous(7), previous(30)
     sc_scope = "all_stablecoins_pegged"
     put("flows", "flows.defillama.stablecoin_pegged_usd", sc_cur, "USD", "defillama.totalCirculatingUSD.peggedUSD", "OBSERVED", sc_ts, "onchain_daily", sc_scope)
-    put("flows", "flows.defillama.stablecoin_change_7d_usd", round(sc_cur - sc_7, 2) if (sc_cur and sc_7) else None, "USD", "derived:defillama.chg_7d_usd", "DERIVED", sc_ts, "onchain_daily", sc_scope)
-    put("flows", "flows.defillama.stablecoin_change_7d_pct", round(((sc_cur / sc_7) - 1.0) * 100.0, 3) if (sc_cur and sc_7) else None, "pct", "derived:defillama.chg_7d_pct", "DERIVED", sc_ts, "onchain_daily", sc_scope)
-    put("flows", "flows.defillama.stablecoin_change_30d_usd", round(sc_cur - sc_30, 2) if (sc_cur and sc_30) else None, "USD", "derived:defillama.chg_30d_usd", "DERIVED", sc_ts, "onchain_daily", sc_scope)
-    put("flows", "flows.defillama.stablecoin_change_30d_pct", round(((sc_cur / sc_30) - 1.0) * 100.0, 3) if (sc_cur and sc_30) else None, "pct", "derived:defillama.chg_30d_pct", "DERIVED", sc_ts, "onchain_daily", sc_scope)
+    put("flows", "flows.defillama.stablecoin_change_7d_usd", round(sc_cur - sc_7, 2) if sc_cur is not None and sc_7 is not None else None, "USD", "derived:defillama.chg_7d_usd", "DERIVED", sc_ts, "onchain_daily", sc_scope)
+    put("flows", "flows.defillama.stablecoin_change_7d_pct", round(((sc_cur / sc_7) - 1.0) * 100.0, 3) if sc_cur is not None and sc_7 else None, "pct", "derived:defillama.chg_7d_pct", "DERIVED", sc_ts, "onchain_daily", sc_scope)
+    put("flows", "flows.defillama.stablecoin_change_30d_usd", round(sc_cur - sc_30, 2) if sc_cur is not None and sc_30 is not None else None, "USD", "derived:defillama.chg_30d_usd", "DERIVED", sc_ts, "onchain_daily", sc_scope)
+    put("flows", "flows.defillama.stablecoin_change_30d_pct", round(((sc_cur / sc_30) - 1.0) * 100.0, 3) if sc_cur is not None and sc_30 else None, "pct", "derived:defillama.chg_30d_pct", "DERIVED", sc_ts, "onchain_daily", sc_scope)
 
     # --- Alternative.me Fear & Greed (numeric only) ---
     fg_rows = (raw.get("fear_greed") or {}).get("data") if isinstance(raw.get("fear_greed"), dict) else []
@@ -203,18 +223,18 @@ def collect_onchain_macro(
                 if dts in btc_by_day and sv > 0 and btc_by_day[dts] > 0:
                     aligned_b.append(btc_by_day[dts])
                     aligned_s.append(sv)
-            if len(aligned_b) >= 31:
+            if len(aligned_b) >= 61:
                 rb = [math.log(aligned_b[i] / aligned_b[i - 1]) for i in range(1, len(aligned_b))][-60:]
                 rs = [math.log(aligned_s[i] / aligned_s[i - 1]) for i in range(1, len(aligned_s))][-60:]
                 corr = pearson_corr(rb, rs)
             else:
                 corr = None
-            put("macro", "macro.yahoo.btc_spx_corr_60d", corr, "ratio", "derived:60d_logret_corr", "DERIVED", yts, "tradfi_bday", "btc_vs_spx_60d")
+            put("macro", "macro.yahoo.btc_spx_corr_60d", corr, "ratio", "derived:60_matched_session_returns", "DERIVED", yts, "tradfi_bday", "btc_vs_spx_60d")
 
         if rkey == "yf_gold":
             ratios = [btc_by_day[dts] / gv for dts, gv in series if dts in btc_by_day and gv > 0][-252:]
-            z52 = z_score_last(ratios)
-            put("macro", "macro.yahoo.btc_gold_z52", z52, "z_score", "derived:252d_btc_gold_z52", "DERIVED", yts, "tradfi_bday", "derived_btc_yahoo_gold")
+            z52 = z_score_last(ratios) if len(ratios)==252 else None
+            put("macro", "macro.yahoo.btc_gold_z52", z52, "z_score", "derived:252_matched_session_ratios", "DERIVED", yts, "tradfi_bday", "derived_btc_yahoo_gold")
 
     # --- Optional FRED CSV ---
     dfii_ts, dfii_v = _fred_csv_last(raw.get("fred_dfii10"))

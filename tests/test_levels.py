@@ -84,7 +84,7 @@ def test_unusable(primary_bundle, issue):
     else:
         bars[-3][2] = 1 if issue == "invalid_bar" else "nan"
     data = read(primary_bundle)
-    assert data["coverage"] == ("invalid_bar" if issue == "nan" else issue)
+    assert data["coverage"] == ("invalid_bar" if issue == "nan" else "gap" if issue == "duplicate" else issue)
     assert data["nearest_above"] is None
     assert any(".sr.h1." in g for g in _build(primary_bundle)["gaps"])
 

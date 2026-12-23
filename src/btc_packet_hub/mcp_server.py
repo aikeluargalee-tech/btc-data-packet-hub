@@ -19,6 +19,8 @@ from typing import Any
 
 from btc_packet_hub.fetcher import read_json_file
 
+from btc_packet_hub.freshness import current
+
 logger = logging.getLogger("btc_packet_hub.mcp")
 
 
@@ -73,10 +75,11 @@ class PacketService:
                 "gaps": packet.get("gaps"),
                 "spokes": packet.get("spokes"),
                 "cross_checks": packet.get("cross_checks"),
+                "current": current(packet),
                 "section": sec_key,
                 "data": sections[sec_key],
             }
-        return packet
+        return {**packet, "current": current(packet)}
 
     def get_metric(self, key: str) -> dict[str, Any]:
         packet, err = self._load()
@@ -98,6 +101,7 @@ class PacketService:
             "key": k,
             "pack_no": packet.get("pack_no"),
             "metric": env,
+            "current": current(packet)["metrics"][k],
             "generated_at_utc": packet.get("generated_at_utc"),
             "generated_at_sgt": packet.get("generated_at_sgt"),
             "spoke": {
@@ -105,6 +109,7 @@ class PacketService:
                 "status": spoke.get("status") if isinstance(spoke, dict) else None,
                 "age_h": spoke.get("age_h") if isinstance(spoke, dict) else None,
             },
+            "cross_checks_basis": "at_build_only",
             "cross_checks": related_xc,
         }
 
@@ -133,6 +138,7 @@ class PacketService:
             "complete": packet.get("complete"),
             "gaps": packet.get("gaps"),
             "spokes": packet.get("spokes"),
+            "current": current(packet),
             "cross_checks_summary": xc_summary,
             "cross_checks": xcs,
         }
@@ -156,18 +162,21 @@ class PacketService:
         else:
             m_map = self._iter_metrics(packet)
 
+        clocks = current(packet)["metrics"]
         want_status = status.strip().upper() if status else None
         want_prefix = prefix.strip() if prefix else None
         items: list[dict[str, Any]] = []
         for k, env in sorted(m_map.items()):
             if want_prefix and not k.startswith(want_prefix):
                 continue
-            if want_status and env.get("status") != want_status:
+            if want_status and clocks[k]["status"] != want_status:
                 continue
             items.append(
                 {
                     "key": k,
-                    "status": env.get("status"),
+                    "current": clocks[k],
+                    "status": clocks[k]["status"],
+                    "build_status": env.get("status"),
                     "unit": env.get("unit"),
                     "epistemic_class": env.get("epistemic_class"),
                     "source": env.get("source"),
@@ -222,14 +231,14 @@ def build_mcp_server(service: PacketService) -> Any:
         prefix: str | None = None,
         status: str | None = None,
     ) -> dict[str, Any]:
-        """List available canonical metric keys with optional section, prefix, or status filters."""
+        """List available canonical metric keys with optional section, prefix, or current status filters. build_status preserves the snapshot."""
         logger.info("list_metrics section=%s prefix=%s status=%s", section, prefix, status)
         return service.list_metrics(section=section, prefix=prefix, status=status)
 
     @mcp.resource("packet://master/v1")
     def read_master_packet() -> str:
         """Full master_packet_v1 JSON document (read-only)."""
-        return json.dumps(service.get_snapshot(), indent=2, ensure_ascii=False)
+        return json.dumps(service._load()[0], indent=2, ensure_ascii=False)
 
     @mcp.resource("packet://master/v1/health")
     def read_health_resource() -> str:

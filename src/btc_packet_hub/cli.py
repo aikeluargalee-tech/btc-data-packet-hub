@@ -14,6 +14,7 @@ from btc_packet_hub.envelope import VALID_EPISTEMIC, VALID_STATUSES
 from btc_packet_hub.fetcher import read_json_file, write_json_atomic
 from btc_packet_hub.neutrality import scan_packet_neutrality
 from btc_packet_hub.normalize import fetch_and_build
+from btc_packet_hub.freshness import current
 
 _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SGT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$")
@@ -47,12 +48,17 @@ def validate_packet(packet: dict[str, Any]) -> list[str]:
         errs.append("non_blending_policy must be STRICT_SEPARATE_VENDORS")
 
     sections = packet.get("sections") or {}
+    expected = {}
     for sec_name, body in sections.items():
         m_map = body.get("metrics") if (sec_name == "news" and isinstance(body, dict)) else body
         if not isinstance(m_map, dict):
             errs.append(f"section {sec_name} metrics map invalid")
             continue
         for k, env in m_map.items():
+            if k in expected:
+                errs.append(f"duplicate metric {k}")
+            prefix = "news/metrics" if sec_name == "news" else sec_name
+            expected[k] = f"/sections/{prefix}/{k}"
             if not isinstance(env, dict):
                 errs.append(f"{k}: envelope is not an object")
                 continue
@@ -67,9 +73,17 @@ def validate_packet(packet: dict[str, Any]) -> list[str]:
                 errs.append(f"{k}: bad as_of_utc {env['as_of_utc']}")
             if env.get("as_of_sgt") is not None and not _SGT_RE.match(str(env["as_of_sgt"])):
                 errs.append(f"{k}: bad as_of_sgt {env['as_of_sgt']}")
+            if env.get("status") == "OK" and (env.get("value") is None or not env.get("as_of_utc")):
+                errs.append(f"{k}: OK needs value and observation")
             if env.get("status") != "OK" and not env.get("reason"):
                 errs.append(f"{k}: non-OK status requires reason")
 
+    if expected != packet.get("metrics_index"):
+        errs.append("metrics_index does not match section paths")
+    for check in packet.get("cross_checks") or []:
+        for side in ("left_key", "right_key"):
+            if not isinstance(check, dict) or str(check.get(side)) not in expected:
+                errs.append(f"broken cross-check {side}")
     for path, hits in scan_packet_neutrality(packet):
         errs.append(f"neutrality violation at {path}: {hits}")
     return errs
@@ -132,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {err}", file=sys.stderr)
             return 2
         summary = {
+            "current": current(data),
             "hub_name": data.get("hub_name"),
             "pack_no": data.get("pack_no"),
             "generated_display": data.get("generated_display"),

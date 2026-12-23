@@ -19,17 +19,21 @@ class KlineBar:
     taker_buy_base: float
 
 
-def parse_binance_klines(raw: Any, now_ts: float, *, invalid: list[int] | None = None) -> list[KlineBar]:
+def parse_binance_klines(raw: Any, now_ts: float, *, step=None, invalid: list[int] | None = None) -> list[KlineBar]:
     """Parse Binance Vision klines and strictly exclude forming bars (close_ts > now_ts)."""
     if not isinstance(raw, list):
         return []
-    bars: list[KlineBar] = []
+    bars = {}
+    conflicts = set()
     for row in raw:
         start = -1
         try:
             start, end = int(row[0]), int(row[6])
-            if end > now_ts * 1000:
+            boundary = start + step * 1000 if step else (end // 1000 + 1) * 1000
+            if boundary > now_ts * 1000:
                 continue
+            if start % 1000 or (step and start % (step*1000)) or end not in (boundary-1, boundary-1000):
+                raise ValueError
             bar = KlineBar(start // 1000, end // 1000, *(float(row[i]) for i in (1, 2, 3, 4, 5, 9)))
             if not (0.01 <= bar.low <= min(bar.open, bar.close)
                     <= max(bar.open, bar.close) <= bar.high <= 1e8
@@ -39,9 +43,12 @@ def parse_binance_klines(raw: Any, now_ts: float, *, invalid: list[int] | None =
             if invalid is not None:
                 invalid.append(start // 1000)
             continue
-        bars.append(bar)
-    bars.sort(key=lambda b: b.open_ts)
-    return bars
+        if start in bars and bars[start] != bar:
+            conflicts.add(start)
+            if invalid is not None:
+                invalid.append(start // 1000)
+        bars[start] = bar
+    return [bars[t] for t in sorted(bars.keys() - conflicts)]
 
 
 def sma(values: Sequence[float], period: int) -> float | None:
@@ -140,10 +147,10 @@ def realized_vol_30d(closes: Sequence[float]) -> tuple[float | None, float | Non
         return math.sqrt(var) * math.sqrt(365.0) * 100.0
 
     cur_rv = round(_rv(log_rets[-30:]), 1)
-    if len(log_rets) < 60:
+    if len(log_rets) < 394:
         return cur_rv, None
-    hist = [_rv(log_rets[i - 30 : i]) for i in range(30, len(log_rets) + 1)]
-    rank = sum(1 for x in hist if x <= cur_rv) / len(hist) * 100.0
+    hist = [_rv(log_rets[i - 30 : i]) for i in range(len(log_rets)-364, len(log_rets) + 1)]
+    rank = sum(1 for x in hist if x <= hist[-1]) / len(hist) * 100.0
     return cur_rv, round(rank, 1)
 
 
@@ -330,19 +337,66 @@ def absorption_proxies(bars_15m: Sequence[KlineBar], window: int = 8) -> dict[st
     }
 
 
-def book_bands(bids: Any, asks: Any, mid: float | None) -> dict[str, dict[str, float] | None]:
-    if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks or not mid or mid <= 0:
-        return {"0.5": None, "1.0": None, "2.0": None}
-    out: dict[str, dict[str, float] | None] = {}
+def book_bands(bids, asks, mid=None):
+    """Band coverage requires the outermost returned price to reach the edge."""
+    from .timefmt import num_or_none
+
+    def side(rows):
+        prices = {}
+        if not isinstance(rows, list):
+            return {}
+        for row in rows:
+            if not isinstance(row, (list, tuple)) or len(row) < 2:
+                return {}
+            price, size = map(num_or_none, row[:2])
+            if not price or price < 0 or size is None or size < 0 or prices.get(price, size) != size:
+                return {}
+            prices[price] = size
+        return prices
+
+    bid, ask = side(bids), side(asks)
+    if bid and ask:
+        mid = (max(bid)+min(ask))/2 if max(bid) < min(ask) else None
+    out = {}
     for pct, label in ((0.005, "0.5"), (0.010, "1.0"), (0.020, "2.0")):
-        lo = mid * (1.0 - pct)
-        hi = mid * (1.0 + pct)
-        bid_btc = sum(float(row[1]) for row in bids if isinstance(row, (list, tuple)) and len(row) >= 2 and float(row[0]) >= lo)
-        ask_btc = sum(float(row[1]) for row in asks if isinstance(row, (list, tuple)) and len(row) >= 2 and float(row[0]) <= hi)
-        denom = bid_btc + ask_btc
-        imb = round(((bid_btc - ask_btc) / denom) * 100.0, 2) if denom > 0 else 0.0
-        out[label] = {"bid_btc": round(bid_btc, 3), "ask_btc": round(ask_btc, 3), "imb_pct": imb}
+        if not mid or mid <= 0:
+            out[label] = {}
+            continue
+        lo, hi = mid - mid*pct, mid + mid*pct
+        b = sum(v for p,v in bid.items() if p >= lo) if bid and min(bid) <= lo else None
+        a = sum(v for p,v in ask.items() if p <= hi) if ask and max(ask) >= hi else None
+        imb = 100*(b-a)/(b+a) if b is not None and a is not None and b+a else None
+        out[label] = dict(bid_btc=round(b,3) if b is not None else None,
+                          ask_btc=round(a,3) if a is not None else None,
+                          imb_pct=round(imb,2) if imb is not None else None,
+                          coverage=[mid, lo, hi, min(bid,default=None), max(ask,default=None),
+                                    b is not None, a is not None])
     return out
+
+
+def publish_depth(put, venue, bands, ts, scope):
+    for label, tag in (("0.5", "0_5pct"), ("1.0", "1pct"), ("2.0", "2pct")):
+        values = bands.get(label) or {}
+        for field, suffix, unit in (("coverage","coverage","rows"), ("bid_btc","bid","BTC"),
+                                    ("ask_btc","ask","BTC"), ("imb_pct","imb","pct")):
+            key = f"spot_flow.{venue}.l2_{suffix}_{tag}"
+            if field != "coverage":
+                key += "_" + unit.lower()
+            put("spot_flow", key, values.get(field), unit, f"depth.band_{label}.{field}",
+                "DERIVED", ts, "live_snapshot", scope=scope,
+                missing_reason="unverified_depth" if not values else
+                "incomplete_band_or_zero_denominator" if field == "imb_pct" else "side_depth_insufficient",
+                notes=["Mid, lower, upper, lowest bid, highest ask (USDT), bid complete, ask complete."]
+                if field == "coverage" else [f"See l2_coverage_{tag}."])
+
+def contiguous(bars, step, end):
+    """Longest contiguous suffix ending at the required exclusive boundary."""
+    table = {b.open_ts: b for b in bars}
+    rows = []
+    while end-step in table:
+        end -= step
+        rows.append(table[end])
+    return rows[::-1]
 
 
 def percentile_rank(series: Sequence[float], current: float) -> float | None:

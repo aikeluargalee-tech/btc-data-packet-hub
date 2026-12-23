@@ -182,6 +182,7 @@ def test_slot_quality(primary_bundle, problem):
     raw = primary_bundle["binance_spot"] = make_raw()
     if problem == "duplicate":
         raw["k1h"].append(copy.copy(raw["k1h"][-20]))
+        raw["k1h"][-1][5] = 123456
     elif problem == "invalid":
         raw["k1h"][-10][2] = "inf"
     elif problem == "stale":

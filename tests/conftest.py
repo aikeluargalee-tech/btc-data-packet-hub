@@ -61,11 +61,12 @@ def make_primary_bundle(now_ts: float = NOW_TS) -> dict[str, Any]:
     # Add forming 15m OKX perp taker bar that MUST be excluded
     okx_t15.insert(0, [str(now_i * 1000), "0.0", "999999.0"])
     okx_t1h = [[str((base_1h + (729 - i) * 3600) * 1000), "1000.0", "1150.0"] for i in range(30)]
-    okx_t1d = [[str((base_1d + (219 - i) * 86400) * 1000), "25000.0", "24500.0"] for i in range(32)]
+    venue_day = (now_i+28800)//86400*86400-28800-220*86400
+    okx_t1d = [[str((venue_day + (219 - i) * 86400) * 1000), "25000.0", "24500.0"] for i in range(32)]
 
     cb_candles = [[base_1h + (729 - i) * 3600, 45000.0, 45100.0, 44900.0, 45020.0 + (i % 5), 100.0] for i in range(24)]
 
-    dvol_rows = [[(base_1d + i * 86400) * 1000, 50.0, 52.0, 49.0, 55.0 + (i % 10)] for i in range(40)]
+    dvol_rows = [[(base_1d + (i+180) * 86400) * 1000, 50.0, 52.0, 49.0, 55.0 + (i % 10)] for i in range(40)]
 
     cm_rows = []
     for i in range(32):
@@ -114,7 +115,7 @@ def make_primary_bundle(now_ts: float = NOW_TS) -> dict[str, Any]:
             "swap_ticker": {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "last": "45198.0", "ts": str(now_i * 1000)}]},
             "oi": {"code": "0", "data": [{"oiCcy": "31500.0", "oiUsd": "1423737000.0", "ts": str(now_i * 1000)}]},
             "oi_4h": {"code": "0", "data": [[str((base_4h + (79 - i) * 14400) * 1000), "310000", str(31000.0 + i * 50), "1400000000"] for i in range(10)]},
-            "funding": {"code": "0", "data": [{"fundingRate": "0.00005", "ts": str(now_i * 1000)}]},
+            "funding": {"code": "0", "data": [{"fundingRate": "0.00005", "fundingTime": str((now_i//28800+1)*28800000), "nextFundingTime": str((now_i//28800+2)*28800000), "ts": str(now_i * 1000)}]},
             "funding_hist": {"code": "0", "data": [{"fundingRate": str(0.00001 * i)} for i in range(15)]},
             "taker_15m": {"code": "0", "data": okx_t15},
             "taker_1h": {"code": "0", "data": okx_t1h},

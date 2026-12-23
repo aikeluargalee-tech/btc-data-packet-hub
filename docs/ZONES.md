@@ -17,14 +17,14 @@ at 13:00:00 UTC (21:00:00 SGT). A second-precision final second is accepted
 for compatibility, with the same exclusive boundary. Require the fixed collector
 clock to reach open + interval. Exclude forming bars, reject nonfinite prices,
 inverted OHLC, prices outside 0.01 to 100 million, negative/nonfinite volume,
-invalid durations and all copies of duplicate slots. No new requests.
+invalid durations and all copies of contradictory slots. Equal repeats count once. No new requests.
 
 | Frame | Requested cap | Swing and raw range | Other boundaries |
 |---|---:|---:|---|
 | 15m | 100 | 64 | Last completed wick high and low |
 | 1h | 750 | 72 | Prior 72, volume windows and confirmed anchors |
 | 4h | 120 | 60 | 20 plus prior 20 and 60 |
-| 1d | 260 | 120 | Previous UTC day and previous calendar month |
+| 1d | 400 | 120 | Previous UTC day and previous calendar month |
 | 1w | up to 36 derived | 24 | Previous Monday-to-Monday UTC week |
 
 The local window covers 16 hours and allows replay before the latest hourly
@@ -41,7 +41,7 @@ latest valid end. `history_*` envelopes date each suffix from its own latest
 source boundary. Missing terminal slots make the required window unavailable
 even inside the normal age allowance. `missing` lists incomplete methods.
 Read `complete` first. It is MISSING for incomplete windows, CONFLICT on
-invalid or duplicated slots. Remaining valid neighbourhoods and rankings may
+invalid or contradictory slots. Remaining valid neighbourhoods and rankings may
 be partial. A missing volatility input suppresses all zone bounds and ranks.
 Empty rankings count as a complete search only with complete coverage, valid
 spot and acceptable status. `prior_missing_*` applies separately to context.
