@@ -1,0 +1,101 @@
+# Codex Handover — M1: BTC Master Data Packet Hub & MCP
+
+**Handover Date:** 2026-12-23 UTC / 2026-12-23 SGT (UTC+8)  
+**Repository:** `https://github.com/aikeluargalee-tech/btc-master-data-packet-hub` (`main`)  
+**GitHub Pages Viewer:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/`  
+**Live JSON Feed:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json`  
+**Live JSON Schema:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/schema/master_packet_v1.schema.json`  
+
+---
+
+## 1. Mission & Identity
+
+**M1: BTC Master Data Packet Hub & MCP** (`btc-master-data-packet-hub`) is the standalone canonical BTC telemetry backbone (`master_packet_v1`, schema `1.0.0`). Its job is to fetch primary public data directly (with zero API keys and zero upstream project dependencies), normalize every metric into a strict fail-closed envelope, publish hourly snapshots via GitHub Actions to GitHub Pages with a one-click **Copy data packet** UI, and expose a thin read-only `stdio` MCP facade for AI clients.
+
+Downstream workflows pair a master analytical prompt with M1's standardized data packet rather than embedding scraping logic or opinionated labels inside the data layer.
+
+---
+
+## 2. Repository Map
+
+```text
+btc-master-data-packet-hub/
+├── AGENTS.md                                  # Codex repo-level operating rules
+├── README.md                                  # Quickstart, feeds, rules
+├── pyproject.toml                             # Pure stdlib core; [mcp] & [dev] extras
+├── index.html                                 # GitHub Pages UI (Copy Data Packet, Copy JSON, Pack #)
+├── .nojekyll                                  # Disables Jekyll on GitHub Pages
+├── .github/workflows/build.yml                # Hourly cron (:41 UTC / :41 SGT) + workflow_dispatch
+├── config/contract_v1.json                    # Sources, RSS feeds, staleness & skew thresholds, cross-checks
+├── schema/master_packet_v1.schema.json        # JSON Schema Draft 2020-12 contract
+├── data/master_packet_v1.json                 # Latest committed packet snapshot
+├── docs/
+│   ├── PAPER.md                               # Technical architecture & specification paper
+│   └── CODEX_HANDOVER.md                      # This handover document
+├── src/btc_packet_hub/
+│   ├── __init__.py                            # PACKET_NAME, SCHEMA_VERSION, __version__
+│   ├── __main__.py                            # `python -m btc_packet_hub` entrypoint
+│   ├── cli.py                                 # Commands: build, validate, health, get-metric
+│   ├── timefmt.py                             # Pinned UTC & SGT formatters, epoch/ISO parsers
+│   ├── fetcher.py                             # SSRF URL guard, retries, byte cap, sha256, atomic JSON write
+│   ├── envelope.py                            # make_metric (CONFLICT->MISSING->STALE->OK), bounds, spoke health
+│   ├── indicators.py                          # Closed-bar kline filter, CVD, VP, fractals, Wilder RSI/ATR/ADX, VWAP
+│   ├── crosscheck.py                          # 5 non-blending cross-checks across venues/bars
+│   ├── neutrality.py                          # Zero-judgement scanner + verbatim exemption
+│   ├── normalize.py                           # Orchestration, domain bounds, content_hash, pack_no tracking
+│   ├── mcp_server.py                          # PacketService + read-only stdio FastMCP server
+│   └── collectors/
+│       ├── spot.py                            # binance_spot (data-api.binance.vision), spot_venues (Coinbase/Kraken)
+│       ├── derivs.py                          # okx_market (BTC-USDT-SWAP + Perp CVD), deribit_options (DVOL/IV/OI)
+│       ├── network.py                         # bitcoin_network (mempool.space + blockstream.info canary)
+│       ├── onchain_macro.py                   # onchain_macro (CoinMetrics, DeFiLlama, Alt.me, Yahoo, FRED CSV)
+│       └── news.py                            # news_rss (6 official/market RSS/Atom feeds via stdlib XML)
+└── tests/
+    ├── conftest.py
+    ├── fixtures/primary_bundle.json
+    ├── test_collectors.py
+    ├── test_crosscheck.py
+    ├── test_fail_closed.py
+    ├── test_hardening.py
+    ├── test_mcp_server.py
+    ├── test_neutrality.py
+    ├── test_schema.py
+    └── test_timefmt.py
+```
+
+---
+
+## 3. Core Architecture & Contract Details
+
+### 3.1 Seven Direct Spokes (`config/contract_v1.json`)
+1. `binance_spot` (`data-api.binance.vision`): Spot price, L2 book bands (`book_bands`), closed `15m`/`1h`/`4h`/`1d` klines, SMA/EMA, Wilder RSI/ATR/ADX, 30d realized vol, rolling VWAP, Spot CVD (`15m`, `1h` from `15m` & `1h` bars, `4h`, `24h`, `7d`, `30d`), volume profiles (`vp24h`, `vp7d`, `vp30d` in `$100` bins), `72`-bar `1h` 7-bar swing levels (`h1_support_72b_usd`, `h1_resistance_72b_usd`), `15m` 8-bar absorption proxies.
+2. `okx_market` (OKX Public v5 REST): Spot reference + L2 bands, `BTC-USDT-SWAP` ticker, OI + `4h`/`24h` deltas, funding + percentile, Perp CVD (`15m`, `1h` from `15m` & `1h` bars, `4h`, `24h`, `7d`, `30d` via `taker-volume-contract?unit=0`), L/S account ratio.
+3. `deribit_options` (Deribit Public v2 JSON-RPC): `BTC-PERPETUAL`, DVOL + 1y percentile + IV-RV spread, options put/call OI, ATM IV, largest expiry.
+4. `spot_venues` (Coinbase + Kraken Public APIs): Coinbase spot + 24h rolling 1h-candle premium vs Binance, Kraken `XBTUSD`.
+5. `bitcoin_network` (`mempool.space` + `blockstream.info`): Fees, mempool backlog, difficulty adjustment, hashrate, dual tip height canary.
+6. `onchain_macro`: CoinMetrics Community (`MVRV`, derived realized price, active addresses, issuance), DeFiLlama stablecoins, Alternative.me numeric Fear & Greed, Yahoo Finance (`DXY`, `US10Y`, `VIX`, `SPX`, `Gold` + 60d corr + 252d Z52), FRED public CSV (`DFII10`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `BAMLH0A0HYM2`).
+7. `news_rss`: `fed_press`, `sec_press`, `bitcoin_core`, `bitcoin_optech`, `cloudflare_status`, `coindesk_rss` parsed with Python stdlib XML; marked `NOT_VERIFIED_BY_COLLECTOR` and `verbatim_upstream_text: true`, with future-dated items separated (`news_future_cutoff_s = 300`, `news_recent_limit = 25`).
+
+### 3.2 Freshness, Hashing, & Cross-Checks
+- **Cadence `metric_max_age_h`:** `live_snapshot: 2.0`, `closed_15m: 1.5`, `closed_1h: 4.0`, `closed_4h: 10.0`, `closed_1d: 52.0`, `onchain_daily: 96.0`, `tradfi_bday: 120.0`, `weekly: 240.0`, `news_cycle: 2.0`; `future_skew_s: 600`.
+- **Envelope Precedence:** `CONFLICT -> MISSING -> STALE -> OK`.
+- **Deterministic Hashing:** `compute_content_hash` hashes normalized metrics excluding volatile clocks (`generated_at_*`, `age_h`). `pack_no` increments only when `content_hash` changes (`upstream_unchanged: false`).
+- **5 Non-Blending Cross-Checks (`crosscheck.py`):** `spot_binance_vs_okx`, `spot_binance_vs_coinbase`, `spot_binance_vs_kraken`, `funding_okx_vs_deribit`, `spot_cvd_1h_15m_vs_1h`.
+
+### 3.3 CLI, GitHub Actions, & Phase 2 MCP
+- **CLI (`btc-packet-hub` / `python -m btc_packet_hub`):**
+  - `build --out data/master_packet_v1.json`
+  - `validate data/master_packet_v1.json`
+  - `health data/master_packet_v1.json`
+  - `get-metric data/master_packet_v1.json <key>`
+- **GitHub Actions (`.github/workflows/build.yml`):** Runs on `ubuntu-latest` (Python `3.11`) on `cron: "41 * * * *"` (`:41 UTC` / `:41 SGT`) and `workflow_dispatch`, runs `pytest -v`, builds & validates `data/master_packet_v1.json`, and commits back to `main` if changed.
+- **MCP (`mcp_server.py`):** Read-only `stdio` `FastMCP` (`ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)`) logging to `stderr`. Exposes `get_snapshot(section=None)`, `get_metric(key)`, `get_health()`, `list_metrics(section=None, prefix=None, status=None)`, plus resources `packet://master/v1` and `packet://master/v1/health`.
+
+---
+
+## 4. Known Scope Boundaries & Suggested Enhancement Areas for Codex
+
+1. **Phase 3 Historical Queries (`get_history`):** M1 currently stores point-in-time `data/master_packet_v1.json` snapshots (plus Git history of hourly commits). Adding an append-only archive or `get_history(metric, lookback)` without breaking pure-stdlib core or `master_packet_v1` compatibility is a natural next step.
+2. **Remote Packet Support in MCP (Optional):** `PacketService` currently loads a local `master_packet_v1.json` file (`--packet`). An optional opt-in cache/sync mode against `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json` (passing `validate_public_https_url`) could let local MCP clients consume GitHub-hosted builds without manual `git pull`.
+3. **Additional Collectors / Metrics:** Any new primary source must stay zero-API-key (or cleanly optional/fail-closed), keep its own non-blended namespace, define domain bounds in `normalize.py`, add unit tests in `tests/`, and preserve `test_zero_upstream_project_dependencies` and `test_full_packet_passes_zero_judgement_lint`.
+4. **Pages UI Enhancements (`index.html`):** Keep dual `UTC` and `SGT (UTC+8)` formatting pinned explicitly, preserve `Pack #` and `Copy data packet` / `Copy JSON` ergonomics, and keep zero external runtime JS dependencies if possible.
