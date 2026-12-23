@@ -1,0 +1,56 @@
+name: M1 depth coverage probe
+on:
+  push:
+    branches: [review/m1-depth-coverage]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Measure documented public spot books
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import time
+          import urllib.request
+          from decimal import Decimal as D
+
+          sources = {
+              "Binance BTCUSDT spot": "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000",
+              "OKX BTC-USDT spot": "https://www.okx.com/api/v5/market/books-full?instId=BTC-USDT&sz=5000",
+          }
+          seen = {}
+          for sample in range(2):
+              for source, url in sources.items():
+                  try:
+                      start = time.monotonic()
+                      with urllib.request.urlopen(url, timeout=12) as response:
+                          raw = json.loads(response.read())
+                      receipt = dt.datetime.now(dt.timezone.utc).isoformat()
+                      elapsed = round(time.monotonic()-start, 3)
+                      book = raw if source.startswith("Binance") else raw["data"][0]
+                      bids = list(map(lambda row:D(row[0]), book["bids"]))
+                      asks = list(map(lambda row:D(row[0]), book["asks"]))
+                      assert bids and asks and all(p.is_finite() and p>0 for p in bids+asks)
+                      assert bids == sorted(set(bids), reverse=True) and asks == sorted(set(asks))
+                      assert bids[0] < asks[0]
+                      center = (bids[0]+asks[0])/2
+                      bid_reach = 100*(center-bids[-1])/center
+                      ask_reach = 100*(asks[-1]-center)/center
+                      ts = book.get("ts")
+                      ident = book.get("lastUpdateId") if source.startswith("Binance") else book.get("seqId", ts)
+                      check = {str(b):[bid_reach>=b,ask_reach>=b] for b in (D("0.5"),D("1"),D("2"))}
+                      print(json.dumps(dict(source=source, sample=sample+1, receipt_utc=receipt, server_time_ms=ts,
+                          identification=ident, distinct=ident is not None and (source not in seen or seen[source] != ident),
+                          latency_s=elapsed, midpoint=str(center), bid_levels=len(bids), ask_levels=len(asks),
+                          bid_reach_pct=str(round(bid_reach,4)),ask_reach_pct=str(round(ask_reach,4)),
+                          bands_bid_ask=check)),flush=True)
+                      seen[source]=ident
+                  except Exception as error:
+                      print(json.dumps(dict(source=source,sample=sample+1,error=type(error).__name__,detail=str(error))),flush=True)
+              if sample == 0:
+                  time.sleep(8)
+          PY
