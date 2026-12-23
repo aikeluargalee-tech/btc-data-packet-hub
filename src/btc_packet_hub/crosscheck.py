@@ -62,6 +62,12 @@ def _run_check(
 
     gap_h = round(abs(rts - lts) / 3600.0, 2)
     base["ts_gap_h"] = gap_h
+    if check_id.startswith("spot_cvd") and (lts != rts or lts % 3600 or
+            left.get("scope") != right.get("scope") or
+            any(e["status"] != "OK" or e["unit"] != "BTC" or
+                not e["source"].startswith("binance_spot:derived:BTCUSDT.") for e in (left,right))):
+        base.update(status="SKIPPED_GAP", reason="cvd_window_or_scope_mismatch")
+        return base
     if gap_h > max_gap_h:
         base["status"] = "SKIPPED_GAP"
         base["reason"] = f"ts_gap_{gap_h:.2f}h_exceeds_{max_gap_h:.1f}h"
@@ -104,7 +110,7 @@ def build_cross_checks(sections: dict[str, Any], cfg: dict[str, Any]) -> list[di
         ("spot_binance_vs_coinbase", "spot_flow.binance.spot_usd", "spot_flow.coinbase.spot_usd", "pct", "warn_abs_pct", "USD", "btc_spot_vs_usd"),
         ("spot_binance_vs_kraken", "spot_flow.binance.spot_usd", "spot_flow.kraken.spot_usd", "pct", "warn_abs_pct", "USD", "btc_spot_vs_usd"),
         ("funding_okx_vs_deribit", "derivs.okx.funding_8h_pct", "derivs.deribit.funding_8h_pct", "bps_from_pct", "warn_abs_bps", "pct_per_8h", "perp_8h_funding"),
-        ("spot_cvd_1h_15m_vs_1h", "spot_flow.binance.spot_cvd_1h_btc", "spot_flow.binance.spot_cvd_1h_1hbars_btc", "pct", "warn_abs_pct", "BTC", "binance_spot_1h_cvd_reconcile"),
+        ("spot_cvd_1h_15m_vs_1h", "spot_flow.binance.spot_cvd_1h_aligned_btc", "spot_flow.binance.spot_cvd_1h_1hbars_btc", "pct", "warn_abs_pct", "BTC", "binance_spot_1h_cvd_reconcile"),
     ]
     out: list[dict[str, Any]] = []
     for check_id, lkey, rkey, mode, thresh_key, unit, scope_note in specs:

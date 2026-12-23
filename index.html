@@ -174,10 +174,10 @@
     </section>
 
     <section aria-labelledby="xc-heading">
-      <h2 id="xc-heading">Cross-Venue Drift Checks (Never Averaged)</h2>
+      <h2 id="xc-heading">Cross-Venue Drift Checks · at build only</h2>
       <div tabindex="0" role="region" aria-labelledby="xc-caption" class="table-wrapper">
         <table class="xc-table">
-          <caption id="xc-caption">Timing-gated cross-checks comparing matching scopes only</caption>
+          <caption id="xc-caption">Historical comparisons at collection time. See current input status in the metric table.</caption>
           <thead>
             <tr>
               <th>Check ID</th><th>Left Value</th><th>Right Value</th><th>Diff</th><th>Time Gap</th><th>Status</th>
@@ -276,7 +276,55 @@
       }
 
       let allRows = [];
-      let lastPacket = null;
+      let lastPacket = null, rawText = "";
+      // Mirror config/contract_v1.json. Only the projection is aged.
+      const limits = {live_snapshot:2, closed_15m:1.5, closed_1h:4, closed_4h:10,
+        closed_1d:52, onchain_daily:96, tradfi_bday:120, weekly:240, news_cycle:2};
+      function currentView(original, now=Date.now()) {
+        const p = JSON.parse(JSON.stringify(original));
+        const issues = [];
+        function update(e, date, limit) {
+          const t = Date.parse(date);
+          const end = Number.isFinite(t) && Number.isFinite(limit) ? t+limit*3600000 : null;
+          e.age_h = Number.isFinite(t) ? +((now-t)/3600000).toFixed(4) : null;
+          e.expiry = end ? new Date(end).toISOString() : null;
+          if (e.status !== "OK") return;
+          if (!end || ("value" in e && e.value == null)) e.status="MISSING";
+          else if (t>now+600000) e.status="CONFLICT";
+          else if (now>end) e.status="STALE";
+          if (e.status!=="OK") e.reason="read_time_"+e.status.toLowerCase();
+        }
+        for (const [id,sp] of Object.entries(p.spokes || {})) {
+          update(sp,sp.built_at_utc,sp.max_age_h);
+          if (sp.required && sp.status!=="OK") issues.push(id);
+        }
+        for (const [section,body] of Object.entries(p.sections || {})) {
+          const rows = section==="news" ? body.metrics : body;
+          for (const [key,e] of Object.entries(rows || {})) {
+            const sp=p.spokes?.[e.source?.split(":")[0]];
+            const before=e.status;
+            update(e,e.as_of_utc,limits[e.cadence]);
+            if (sp?.required && (e.status==="STALE" || before!==e.status)) issues.push(key);
+            if (sp?.metrics_counts && before!==e.status) {
+              const counts=sp.metrics_counts;
+              counts.ok=Math.max(0,(counts.ok||0)-1);
+              const k=e.status.toLowerCase();
+              counts[k]=(counts[k]||0)+1;
+            }
+          }
+        }
+        if (issues.length) {
+          if (p.hub_status==="OK") p.hub_status="DEGRADED";
+          p.complete=false;
+        }
+        const spot=p.sections?.spot_flow?.["spot_flow.binance.spot_usd"];
+        p.clockNote="Build "+original.hub_status+" · complete "+original.complete+
+          " · collected "+dualFromIso(p.generated_at_utc)+" · checked "+dualFromIso(now)+
+          " · Binance spot "+(spot?.status || "MISSING")+" · observation "+dualFromIso(spot?.as_of_utc)+
+          " · age "+(spot?.age_h ?? "—")+"h · expiry "+dualFromIso(spot?.expiry)+
+          " · required issues "+issues.length;
+        return p;
+      }
       let lastCopyMessage = "";
       const copyTimers = new WeakMap();
 
@@ -297,6 +345,7 @@
         if (oldReference(key, env.value)) meta.push(oldReference(key, env.value));
         if (env.as_of_utc) meta.push(dualFromIso(env.as_of_utc));
         if (env.age_h !== null && env.age_h !== undefined) meta.push(`age ${env.age_h.toFixed(2)}h`);
+        if (env.expiry) meta.push("expiry "+dualFromIso(env.expiry));
         if (env.scope) meta.push(`scope:${env.scope}`);
         if (env.reason) meta.push(`reason:${env.reason}`);
         if (env.notes && env.notes.length) meta.push(env.notes.join("; "));
@@ -488,6 +537,7 @@
           `- Last Data Change: ${dualFromIso(pkt.last_data_change_utc)}`,
           `- Schema: ${pkt.schema_name} v${pkt.schema_version} · Non-blending: ${pkt.non_blending_policy}`,
           `- Hub Status: ${pkt.hub_status} · Complete: ${pkt.complete} · Total Metrics: ${totalMetrics}`,
+          pkt.clockNote,
           "__CURATED_LINE__",
           "- Public JSON: https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json",
           "",
@@ -510,14 +560,14 @@
           for (const g of pkt.gaps) lines.push(`- ${g}`);
         }
 
-        lines.push("", "## Cross-Venue Drift Checks (Unblended)");
+        lines.push("", "## Cross-Venue Drift Checks · at build only");
         for (const xc of pkt.cross_checks || []) {
           const dParts = [];
           if (xc.diff_pct !== null && xc.diff_pct !== undefined) dParts.push(`${xc.diff_pct}%`);
           if (xc.diff_bps !== null && xc.diff_bps !== undefined) dParts.push(`${xc.diff_bps} bps`);
           if (!dParts.length && xc.diff !== null && xc.diff !== undefined) dParts.push(String(xc.diff));
           lines.push(
-            `- ${xc.id}: [${xc.status}] left=${fmtValue(xc.left_value)} (${xc.left_key}) vs right=${fmtValue(xc.right_value)} (${xc.right_key}) · diff=${dParts.join("/") || "—"} · gap=${xc.ts_gap_h ?? "—"}h (max ${xc.max_gap_h}h)${xc.reason ? ` · ${xc.reason}` : ""}`
+            `- ${xc.id}: [build ${xc.status}] left=${fmtValue(xc.left_value)} (${xc.left_key}) vs right=${fmtValue(xc.right_value)} (${xc.right_key}) · diff=${dParts.join("/") || "—"} · gap=${xc.ts_gap_h ?? "—"}h (max ${xc.max_gap_h}h)${xc.reason ? ` · ${xc.reason}` : ""}`
           );
         }
 
@@ -525,16 +575,17 @@
           ["1. Spot Prices, Multi-TF Spot CVD & L2 Depth (Unblended)", secs.spot_flow, [
             "spot_flow.binance.spot_usd", "spot_flow.okx.spot_usd", "spot_flow.coinbase.spot_usd", "spot_flow.kraken.spot_usd",
             "spot_flow.coinbase_vs_binance.premium_bps", "spot_flow.coinbase_vs_binance.premium_24h_avg_bps",
+            "spot_flow.coinbase_vs_binance.premium_24h_matched_hours", "spot_flow.binance.spot_cvd_1h_aligned_btc", "spot_flow.binance.spot_cvd_1h_1hbars_btc",
             "spot_flow.binance.spot_cvd_15m_btc", "spot_flow.binance.spot_cvd_1h_btc", "spot_flow.binance.spot_cvd_4h_btc",
             "spot_flow.binance.spot_cvd_24h_btc", "spot_flow.binance.spot_cvd_7d_btc", "spot_flow.binance.spot_cvd_30d_btc",
             "spot_flow.binance.spot_delta_15m_btc", "spot_flow.binance.spot_cvd_slope_15m",
             "spot_flow.binance.demand_absorption_proxy", "spot_flow.binance.supply_absorption_proxy",
-            "spot_flow.binance.l2_imb_0_5pct_pct", "spot_flow.binance.l2_imb_1pct_pct", "spot_flow.okx.l2_imb_0_5pct_pct",
+            ...Object.keys(secs.spot_flow || {}).filter(k=>k.includes(".l2_coverage_") || k.includes(".l2_imb_")),
           ]],
           ["2. Structure (Binance Closed UTC Klines)", secs.structure, [
             "structure.binance.d1_close_usd", "structure.binance.d1_ema21_usd", "structure.binance.d1_sma50_usd",
             "structure.binance.d1_sma200_usd", "structure.binance.d1_live_dist_ema21_pct", "structure.binance.d1_live_dist_sma200_pct",
-            "structure.binance.d1_atr14_usd", "structure.binance.d1_rsi14", "structure.binance.d1_adx14", "structure.binance.d1_rv30_pct",
+            "structure.binance.rv_coverage", "structure.binance.d1_atr14_usd", "structure.binance.d1_rsi14", "structure.binance.d1_adx14", "structure.binance.d1_rv30_pct",
             "structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd", "structure.binance.d1_fractal_floor_usd",
             "structure.binance.h1_close_usd",
             ...Object.keys(secs.structure || {}).filter(k =>
@@ -546,6 +597,7 @@
           ]],
           ["3. Derivatives, Multi-TF Perp CVD & Options (OKX / Deribit)", secs.derivs, [
             "derivs.okx.perp_price_usd", "derivs.okx.basis_pct", "derivs.okx.oi_usd", "derivs.okx.oi_4h_delta_pct", "derivs.okx.oi_24h_delta_pct",
+            "derivs.deribit.option_coverage", "derivs.deribit.dvol_days", "derivs.okx.funding_8h_history_count",
             "derivs.okx.funding_8h_pct", "derivs.okx.funding_8h_pctl", "derivs.okx.long_short_account_ratio",
             "derivs.okx.perp_cvd_15m_btc", "derivs.okx.perp_cvd_1h_btc", "derivs.okx.perp_cvd_4h_btc",
             "derivs.okx.perp_cvd_24h_btc", "derivs.okx.perp_cvd_7d_btc", "derivs.okx.perp_cvd_30d_btc",
@@ -696,6 +748,7 @@
           tr.appendChild(el("td", "mono num", dualFromIso(r.env.as_of_utc)));
           tr.appendChild(el("td", "mono num", r.env.age_h === null || r.env.age_h === undefined ? "—" : r.env.age_h.toFixed(2)));
           const extra = [r.env.source || "", oldReference(r.key, r.env.value)];
+          if (r.env.expiry) extra.push("expiry "+dualFromIso(r.env.expiry));
           if (r.env.scope) extra.push(`scope:${r.env.scope}`);
           if (r.env.reason) extra.push(`reason:${r.env.reason}`);
           if (r.env.notes && r.env.notes.length) extra.push(r.env.notes.join("; "));
@@ -707,6 +760,8 @@
 
       function render(pkt) {
         lastPacket = pkt;
+        pkt = currentView(pkt);
+        document.getElementById("clock-dual").textContent=dualFromIso(Date.now());
         document.getElementById("exposure-note").textContent = exposureNote(pkt);
         document.getElementById("vp-summary").replaceChildren(...profileSummary(pkt).map(line=>el("p","",line)));
         document.getElementById("sr-summary").replaceChildren(...structureSummary(pkt).map(line=>el("p","",line)));
@@ -717,7 +772,7 @@
         const hashShort = pkt.content_hash ? pkt.content_hash.slice(0, 19) : "—";
         const changeTag = pkt.upstream_unchanged ? "unchanged" : "updated";
         document.getElementById("subtitle").textContent =
-          `${packLabel} (${changeTag}) · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics · ${hashShort}`;
+          `${packLabel} (${changeTag}) · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics · ${hashShort} · ${pkt.clockNote}`;
 
         const hp = document.getElementById("hub-pill");
         hp.textContent = pkt.hub_status;
@@ -761,7 +816,7 @@
           tr.appendChild(el("td", "mono num", diffParts.join(" / ") || "—"));
           tr.appendChild(el("td", "mono num", xc.ts_gap_h === null ? "—" : `${xc.ts_gap_h}h / ${xc.max_gap_h}h`));
           const stTd = document.createElement("td");
-          stTd.appendChild(statusPill(xc.status));
+          stTd.appendChild(el("span", "mono", "Build "+xc.status));
           if (xc.reason) stTd.appendChild(el("span", "card-meta", ` ${xc.reason}`));
           tr.appendChild(stTd);
           xcBody.appendChild(tr);
@@ -772,7 +827,7 @@
         for (const [secName, secData] of Object.entries(pkt.sections || {})) {
           const opt = el("option", "", secName);
           opt.value = secName;
-          secSel.appendChild(opt);
+          if (![...secSel.options].some(o=>o.value===secName)) secSel.appendChild(opt);
           const mMap = secName === "news" ? (secData.metrics || {}) : secData;
           for (const [key, env] of Object.entries(mMap || {})) allRows.push({ section: secName, key, env });
         }
@@ -826,16 +881,17 @@
       document.getElementById("search-input").addEventListener("input", renderMetrics);
       document.getElementById("copy-packet-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");
-        copyText(e.currentTarget, "Copy data packet", formatAiDataPacket(lastPacket), "AI packet copied");
+        copyText(e.currentTarget, "Copy data packet", formatAiDataPacket(currentView(lastPacket)), "AI packet copied");
       });
       document.getElementById("copy-json-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");
-        copyText(e.currentTarget, "Copy JSON", JSON.stringify(lastPacket, null, 2), "Raw JSON copied");
+        copyText(e.currentTarget, "Copy JSON", rawText, "Raw JSON copied");
       });
 
+      setInterval(()=>{if(lastPacket) render(lastPacket);}, 60000);
       fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
-        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-        .then(render)
+        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+        .then(text=>{rawText=text; render(JSON.parse(text));})
         .catch((err) => {
           document.getElementById("error-host").appendChild(el("div", "error-box", `Failed to load data/master_packet_v1.json: ${err.message}`));
           document.getElementById("subtitle").textContent = "Data feed unavailable";

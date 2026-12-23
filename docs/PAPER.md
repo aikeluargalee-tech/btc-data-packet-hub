@@ -24,7 +24,7 @@ Quantitative and AI-assisted BTC analysis routinely degrades when data collectio
 1. **100% Standalone Direct Collection (Zero Intermediate Dependencies):**
    M1 collects telemetry directly from public HTTPS primary APIs and RSS/Atom feeds with zero API keys and zero dependency on upstream dashboard repositories (`test_zero_upstream_project_dependencies` enforces absence of external intermediate project identifiers across runtime code, config, schema, CI, and UI).
 2. **Pure Python 3 Stdlib Core Runtime:**
-   `pyproject.toml` declares `requires-python = ">=3.11"` and `dependencies = []`. All HTTP fetches (`fetcher.py`), closed-bar technical indicators (`indicators.py`), XML/RSS parsing (`news.py`), schema assembly (`normalize.py`), cross-checks (`crosscheck.py`), neutrality scanning (`neutrality.py`), and CLI commands (`cli.py`) run strictly on the Python 3 standard library. Optional extras are isolated to `[project.optional-dependencies]` (`mcp = ["mcp>=1.9,<3"]` and `dev = ["pytest>=8", "jsonschema>=4.21"]`).
+   `pyproject.toml` declares `requires-python = ">=3.11"` and `dependencies = []`. All HTTP fetches (`fetcher.py`), closed-bar technical indicators (`indicators.py`), XML/RSS parsing (`news.py`), schema assembly (`normalize.py`), cross-checks (`crosscheck.py`), neutrality scanning (`neutrality.py`), and CLI commands (`cli.py`) run strictly on the Python 3 standard library. Optional extras are isolated to `[project.optional-dependencies]` (`mcp = ["mcp>=1.12,<2"]` and `dev = ["pytest>=8", "jsonschema>=4.21"]`).
 3. **Standardized Metric Envelope (`master_packet_v1`):**
    Every metric conforms to `$defs/metric_envelope` in `schema/master_packet_v1.schema.json`, carrying `value`, `unit`, `source`, `epistemic_class`, `as_of_utc`, `as_of_sgt`, `age_h`, and `status`, plus optional `scope`, `cadence`, `reason`, `notes`, and `verbatim_upstream_text`.
 4. **Fail-Closed Semantics & Strict Non-Blending:**
@@ -156,7 +156,7 @@ Divergences beyond tolerance surface transparently under top-level `cross_checks
 * **Automated Test Suite (`tests/`):** 25 tests across 8 modules (`test_collectors.py`, `test_crosscheck.py`, `test_fail_closed.py`, `test_hardening.py`, `test_mcp_server.py`, `test_neutrality.py`, `test_schema.py`, `test_timefmt.py`) pass cleanly under Python 3.11+ with `pytest` and Draft 2020-12 `jsonschema` validation, plus `node --check` on embedded viewer JavaScript.
 * **Known Scope Boundaries (Current Release `v1.0.0`):**
   1. **No Longitudinal Time-Series Store (`get_history`):** M1 exposes point-in-time `master_packet_v1.json` snapshots; multi-month/multi-year historical query endpoints remain future Phase 3 work.
-  2. **Optional MCP Extra:** `PacketService` runs in pure stdlib and is tested in-process by `test_mcp_server.py`; running the live `btc-packet-mcp` `stdio` server process requires installing the optional `mcp>=1.9,<3` dependency (`pip install -e ".[mcp]"`).
+  2. **Optional MCP Extra:** `PacketService` runs in pure stdlib and is tested in-process by `test_mcp_server.py`; running the live `btc-packet-mcp` `stdio` server process requires installing the optional `mcp>=1.12,<2` dependency (`pip install -e ".[mcp]"`).
   3. **RSS Headline Grounding:** News entries are surfaced straight from official/market RSS feeds with `NOT_VERIFIED_BY_COLLECTOR` and `verbatim_upstream_text: true`; M1 does not independently verify editorial claims.
 
 ### Advanced S/R structural snapshots
@@ -186,8 +186,8 @@ bins and 70% value area. Legacy POC, VAH and VAL keys remain DERIVED USD
 scalars. As-of now uses the exclusive last covered end instead of bar open.
 Partial profiles are null with reasons. Missing the latest hour never shifts
 the window. Invalid slots or contradictory duplicate rows conflict only where
-required. Exact repeats count once for profiles. S/R retains its stricter
-duplicate policy. Zero BTC is a usable observation, but zero total BTC leaves
+required. Profiles and S/R share the same exact-repeat
+policy. Identical copies count once. Zero BTC is a usable observation, but zero total BTC leaves
 levels undefined.
 
 Each structure.binance.vp24h_coverage, vp7d_coverage or vp30d_coverage list
@@ -378,3 +378,37 @@ automation and republication permission, market identifiers, source time,
 reference price, both sides, magnet selection, totals, and reconciled bands
 and intervals in all three histories. Never infer exposure from Binance
 prices, traded volume, order books or executed liquidations.
+
+### Integrity and effective health
+
+The canonical packet is a build snapshot. CLI health, get-metric and MCP
+add a read-time `current` projection. Use its hub_status, complete and
+required_issues for effective health. Cross-checks are at-build comparisons only. MCP list_metrics filters
+and returns effective status, retaining the original in build_status. The viewer refreshes the projection each minute and on
+summary copy. Copy JSON preserves the downloaded text. Collection is the
+collector's common cycle clock, also used as observation for untimestamped
+ticker/book snapshots. Expiry is observation plus metric_max_age_h, or
+built_at plus max_age_h for spokes. Equality is still valid. Fresh reads
+never clear an existing fault. Optional disabled exposure remains MISSING.
+Read-time expiry never changes sequencing or the stored hash.
+
+Binance legacy scalar candle observations use the exclusive close boundary.
+The rolling four-quarter CVD stays independent. Only spot_cvd_1h_aligned_btc
+uses the four slots ending at the native closed UTC hour for reconciliation.
+OKX uses BTC-USDT-SWAP contract taker volume in crypto (unit 0), with 1D
+opening at midnight SGT. A missing four-quarter series may use an explicitly
+labelled native 1H fallback. Never compare this to Binance spot.
+Book coverage rows list reference mid, two edges, outer bid and ask, and
+independent reach flags. Insufficient sides and full-band imbalance are
+null. Zero denominator has no defined imbalance. Missing bands can degrade
+the build even when ticker collection succeeds.
+
+Coinbase premium needs 24 matched UTC hours. RV needs 31 closes and yearly
+rank needs 395 for 365 rolling samples. DVOL uses 365 closed UTC days for
+rank. Funding requires verified 8h spacing and 100 consecutive settled
+observations for percentile. Compare the upcoming OKX fundingRate forecast
+with historical realizedRate only. Missing actuals break coverage. CoinMetrics and stablecoin changes require
+calendar slots through both endpoints. Macro correlation and gold ratios
+require 60 returns and 252 ratios respectively on matched session dates.
+Options coverage validates returned unique instruments, both sides and OI.
+It cannot establish exchange-wide completeness without an instrument roster.

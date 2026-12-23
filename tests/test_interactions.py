@@ -132,7 +132,9 @@ def test_packet_live_independence_conflict_and_missing(primary_bundle):
     assert a == json.loads(json.dumps(fields(),allow_nan=False))
     raw["ticker"]["price"] = 5000
     assert a == fields()
-    raw["k15m"].append(raw["k15m"][-1])
+    raw["k15m"].append(raw["k15m"][-1].copy())
+    assert fields() == a
+    raw["k15m"][-1][5] = 123456
     assert fields()["15m.log"]["status"] == "CONFLICT"
     raw["k15m"] = []
     assert fields()["15m.log"]["status"] == "MISSING"

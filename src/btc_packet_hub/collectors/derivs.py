@@ -7,7 +7,7 @@ from typing import Any
 
 from btc_packet_hub.envelope import count_statuses, make_metric, make_spoke_health
 from btc_packet_hub.fetcher import combine_digests, fetch_json_with_meta
-from btc_packet_hub.indicators import book_bands, percentile_rank
+from btc_packet_hub.indicators import book_bands, publish_depth, percentile_rank
 from btc_packet_hub.timefmt import epoch_seconds, num_or_none
 
 
@@ -16,24 +16,33 @@ def _closed_okx_taker(raw: Any, now_ts: float, bar_sec: int) -> list[tuple[int, 
     rows = raw.get("data") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         return []
-    out: list[tuple[int, float, float]] = []
+    table = {}
     for r in rows:
         if not isinstance(r, list) or len(r) < 3:
             continue
-        ts_s = int(int(r[0]) // 1000)
-        if ts_s + bar_sec > int(now_ts):
+        ms, sell, buy = map(num_or_none,r[:3])
+        if ms is None or ms % 1000 or ms/1000 + bar_sec > now_ts:
             continue
-        out.append((ts_s, float(r[1]), float(r[2])))
-    out.sort(key=lambda x: x[0])
-    return out
+        t = int(ms/1000)
+        values = (sell, buy)
+        if None in values or min(values) < 0 or table.get(t,values) != values:
+            table[t] = (None,None)
+        else:
+            table[t] = values
+    return [(t,*v) for t,v in sorted(table.items())]
 
 
-def _sum_perp_cvd(bars: list[tuple[int, float, float]], count: int) -> tuple[float | None, float | None]:
-    if len(bars) < count or count <= 0:
-        return None, None
-    sub = bars[-count:]
-    cvd = round(sum(buy - sell for _, sell, buy in sub), 2)
-    return cvd, float(sub[-1][0])
+def _sum_perp_cvd(bars, count, step, now):
+    # OKX 1D contract buckets open at 00:00 SGT.
+    offset = 28800 if step == 86400 else 0
+    end = (int(now)+offset)//step*step-offset
+    table = {t:(sell,buy) for t,sell,buy in bars}
+    slots = [table.get(t) for t in range(end-count*step,end,step)]
+    if any(pair is not None and None in pair for pair in slots):
+        return None, end, "invalid_or_conflicting_slot"
+    if None in slots:
+        return None, None, None
+    return round(sum(buy-sell for sell,buy in slots),2), end, None
 
 
 def collect_okx_market(
@@ -77,7 +86,7 @@ def collect_okx_market(
 
     sections: dict[str, dict[str, dict[str, Any]]] = {"spot_flow": {}, "derivs": {}}
 
-    def put(sec: str, key: str, val: Any, unit: str, up_path: str, epi: str, ts: float | None, cadence: str, scope: str) -> None:
+    def put(sec: str, key: str, val: Any, unit: str, up_path: str, epi: str, ts: float | None, cadence: str, scope: str, **quality) -> None:
         sections[sec][key] = make_metric(
             value=val,
             unit=unit,
@@ -88,7 +97,7 @@ def collect_okx_market(
             max_age_h=float(m_ages[cadence]),
             future_skew_s=skew_s,
             scope=scope,
-            cadence=cadence,
+            cadence=cadence, **quality,
         )
 
     # OKX Spot + L2
@@ -102,11 +111,7 @@ def collect_okx_market(
     bk_row = bk_list[0] if isinstance(bk_list, list) and bk_list else {}
     bands = book_bands(bk_row.get("bids"), bk_row.get("asks"), okx_spot)
     bk_ts = epoch_seconds(bk_row.get("ts"), allow_ms=True) or sp_ts
-    for bkey, btag in (("0.5", "0_5pct"), ("1.0", "1pct")):
-        b = bands.get(bkey) or {}
-        put("spot_flow", f"spot_flow.okx.l2_bid_{btag}_btc", b.get("bid_btc"), "BTC", f"books.band_{bkey}.bid_btc", "OBSERVED", bk_ts, "live_snapshot", "okx_btcusdt")
-        put("spot_flow", f"spot_flow.okx.l2_ask_{btag}_btc", b.get("ask_btc"), "BTC", f"books.band_{bkey}.ask_btc", "OBSERVED", bk_ts, "live_snapshot", "okx_btcusdt")
-        put("spot_flow", f"spot_flow.okx.l2_imb_{btag}_pct", b.get("imb_pct"), "pct", f"books.band_{bkey}.imb_pct", "DERIVED", bk_ts, "live_snapshot", "okx_btcusdt")
+    publish_depth(put, "okx", bands, bk_ts, "okx_btcusdt")
 
     # OKX Perp ticker, OI, Funding
     sw_list = (raw.get("swap_ticker") or {}).get("data") if isinstance(raw.get("swap_ticker"), dict) else []
@@ -122,22 +127,29 @@ def collect_okx_market(
     oi_row = oi_list[0] if isinstance(oi_list, list) and oi_list else {}
     oi_btc = num_or_none(oi_row.get("oiCcy"))
     oi_usd = num_or_none(oi_row.get("oiUsd"))
+    calculated = oi_usd is None
     if oi_usd is None and oi_btc is not None and perp_px is not None:
         oi_usd = oi_btc * perp_px
-    oi_ts = epoch_seconds(oi_row.get("ts"), allow_ms=True) or sw_ts
+    oi_ts = epoch_seconds(oi_row.get("ts"), allow_ms=True)
     put("derivs", "derivs.okx.oi_btc", round(oi_btc, 2) if oi_btc is not None else None, "BTC", "open-interest.oiCcy", "OBSERVED", oi_ts, "live_snapshot", swap_scope)
-    put("derivs", "derivs.okx.oi_usd", round(oi_usd, 2) if oi_usd is not None else None, "USD", "open-interest.oiUsd", "OBSERVED", oi_ts, "live_snapshot", swap_scope)
+    put("derivs", "derivs.okx.oi_usd", round(oi_usd, 2) if oi_usd is not None else None, "USD", "derived:oiCcy*perp" if calculated else "open-interest.oiUsd", "DERIVED" if calculated else "OBSERVED", min(oi_ts,sw_ts) if calculated and oi_ts and sw_ts else oi_ts, "live_snapshot", swap_scope)
 
     # Closed 4H OI deltas
     oi4_rows = (raw.get("oi_4h") or {}).get("data") if isinstance(raw.get("oi_4h"), dict) else []
-    oi4_closed: list[tuple[int, float]] = []
+    table = {}
+    end = int(now_ts)//14400*14400
     for r in oi4_rows or []:
         if isinstance(r, list) and len(r) >= 3:
-            ts_s = int(int(r[0]) // 1000)
-            if ts_s + 14400 <= int(now_ts):
-                oi4_closed.append((ts_s, float(r[2])))
-    oi4_closed.sort(key=lambda x: x[0])
-    oi4_ts = float(oi4_closed[-1][0]) if oi4_closed else None
+            ms, v = num_or_none(r[0]), num_or_none(r[2])
+            if ms is not None and not ms%14400000 and ms/1000 < end:
+                t = int(ms/1000)
+                table[t] = v if table.get(t,v)==v else None
+    oi4_closed = []
+    for t in range(end-14400,end-8*14400,-14400):
+        if table.get(t) is None:
+            break
+        oi4_closed.insert(0,(t,table[t]))
+    oi4_ts = end if oi4_closed else None
     d4_btc = round(oi4_closed[-1][1] - oi4_closed[-2][1], 2) if len(oi4_closed) >= 2 else None
     d4_pct = round((d4_btc / oi4_closed[-2][1]) * 100.0, 3) if (d4_btc is not None and oi4_closed[-2][1] > 0) else None
     d24_btc = round(oi4_closed[-1][1] - oi4_closed[-7][1], 2) if len(oi4_closed) >= 7 else None
@@ -152,36 +164,60 @@ def collect_okx_market(
     fr_row = fr_list[0] if isinstance(fr_list, list) and fr_list else {}
     fr_raw = num_or_none(fr_row.get("fundingRate"))
     fr_pct = round(fr_raw * 100.0, 6) if fr_raw is not None else None
-    fr_ts = epoch_seconds(fr_row.get("ts"), allow_ms=True) or sw_ts
-    fr_hist = [
-        float(r["fundingRate"]) * 100.0
-        for r in ((raw.get("funding_hist") or {}).get("data") or [])
-        if isinstance(r, dict) and r.get("fundingRate") is not None
-    ]
-    fr_pctl = percentile_rank(fr_hist, fr_pct) if (fr_pct is not None and len(fr_hist) >= 10) else None
-    put("derivs", "derivs.okx.funding_8h_pct", fr_pct, "pct", "funding-rate.fundingRate*100", "OBSERVED", fr_ts, "live_snapshot", swap_scope)
-    put("derivs", "derivs.okx.funding_8h_pctl", fr_pctl, "percentile_0_100", "derived:funding_history_pctl", "DERIVED", fr_ts, "live_snapshot", swap_scope)
+    fr_ts = epoch_seconds(fr_row.get("ts"), allow_ms=True)
+    funding = raw.get("funding_hist")
+    slots, conflicts = {}, set()
+    for row in (funding.get("data") or []) if isinstance(funding,dict) else []:
+        if not isinstance(row,dict):
+            continue
+        ms = num_or_none(row.get("fundingTime"))
+        rate = num_or_none(row.get("realizedRate"))
+        if ms is not None and ms <= now_ts*1000:
+            if slots.get(ms,rate) != rate:
+                conflicts.add(ms)
+            slots[ms] = None if ms in conflicts else rate
+    last = int(now_ts)//28800*28800000
+    fr_hist = []
+    for i in range(100):
+        rate = slots.get(last-i*28800000)
+        if rate is None:
+            break
+        fr_hist.append(rate*100)
+    put("derivs", "derivs.okx.funding_8h_history_count", len(fr_hist), "events",
+        "derived:fundingTime.realizedRate.consecutive", "DERIVED", last/1000 if fr_hist else None,
+        "closed_4h", swap_scope, notes=["100 consecutive settled 8h events required."])
+    next_ms = num_or_none(fr_row.get("nextFundingTime"))
+    current_ms = num_or_none(fr_row.get("fundingTime"))
+    if not current_ms or not next_ms or next_ms-current_ms != 28800000:
+        fr_pct = None
+    fr_pctl = percentile_rank(fr_hist, fr_pct) if fr_pct is not None and len(fr_hist)==100 else None
+    put("derivs", "derivs.okx.funding_8h_pct", fr_pct, "pct", "funding-rate.fundingRate*100", "OBSERVED", fr_ts, "live_snapshot", swap_scope, missing_reason="missing_rate_or_unverified_8h_interval",
+        notes=["Upcoming 8h funding forecast (fundingRate)."])
+    put("derivs", "derivs.okx.funding_8h_pctl", fr_pctl, "percentile_0_100", "derived:fundingRate_vs_realizedRate_pctl", "DERIVED", fr_ts, "live_snapshot", swap_scope,
+        notes=["Upcoming forecast versus 100 consecutive settled 8h realizedRate values."],
+        missing_reason=f"requires_8h_rate_and_100_events_found_{len(fr_hist)}",
+        conflict_reason="conflicting_funding_slot" if any(last-i*28800000 in conflicts for i in range(100)) else None)
 
     # Multi-TF Perp CVD (15m, 1h, 4h, 24h, 7d, 30d) in BTC (closed bars only!)
     t15 = _closed_okx_taker(raw.get("taker_15m"), now_ts, 900)
     t1h = _closed_okx_taker(raw.get("taker_1h"), now_ts, 3600)
     t1d = _closed_okx_taker(raw.get("taker_1d"), now_ts, 86400)
 
-    cvd_15m, ts_15m = _sum_perp_cvd(t15, 1)
-    cvd_1h_15, ts_1h_15 = _sum_perp_cvd(t15, 4)
-    cvd_1h_1h, ts_1h_1h = _sum_perp_cvd(t1h, 1)
-    cvd_4h, ts_4h = _sum_perp_cvd(t1h, 4)
-    cvd_24h, ts_24h = _sum_perp_cvd(t1h, 24)
-    cvd_7d, ts_7d = _sum_perp_cvd(t1d, 7)
-    cvd_30d, ts_30d = _sum_perp_cvd(t1d, 30)
+    for tag, bars, count, step, cadence in (
+        ("15m", t15, 1, 900, "closed_15m"), ("1h", t15, 4, 900, "closed_15m"),
+        ("1h_1hbars", t1h, 1, 3600, "closed_1h"), ("4h", t1h, 4, 3600, "closed_1h"),
+        ("24h", t1h, 24, 3600, "closed_1h"), ("7d", t1d, 7, 86400, "closed_1d"),
+        ("30d", t1d, 30, 86400, "closed_1d")):
+        value, ts, error = _sum_perp_cvd(bars,count,step,now_ts)
+        source = f"derived:taker-volume-contract(BTC-USDT-SWAP,unit=0,{step}s).cvd_{count}bar"
+        if tag == "1h" and value is None and not error:
+            value, ts, error = _sum_perp_cvd(t1h,1,3600,now_ts)
+            source = "derived:taker-volume-contract(BTC-USDT-SWAP,unit=0,1H).native_fallback"
+            cadence = "closed_1h"
+        put("derivs", f"derivs.okx.perp_cvd_{tag}_btc", value, "BTC", source, "DERIVED",
+            ts, cadence, swap_scope, conflict_reason=error, missing_reason="incomplete_cvd_window",
+            notes=["1D opens 00:00 SGT."] if step==86400 else [])
 
-    put("derivs", "derivs.okx.perp_cvd_15m_btc", cvd_15m, "BTC", "derived:taker(15m).cvd_1bar", "DERIVED", ts_15m, "closed_15m", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_1h_btc", cvd_1h_15 if cvd_1h_15 is not None else cvd_1h_1h, "BTC", "derived:taker(15m).cvd_4bar", "DERIVED", ts_1h_15 or ts_1h_1h, "closed_15m", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_1h_1hbars_btc", cvd_1h_1h, "BTC", "derived:taker(1h).cvd_1bar", "DERIVED", ts_1h_1h, "closed_1h", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_4h_btc", cvd_4h, "BTC", "derived:taker(1h).cvd_4bar", "DERIVED", ts_4h, "closed_1h", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_24h_btc", cvd_24h, "BTC", "derived:taker(1h).cvd_24bar", "DERIVED", ts_24h, "closed_1h", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_7d_btc", cvd_7d, "BTC", "derived:taker(1d).cvd_7bar", "DERIVED", ts_7d, "closed_1d", swap_scope)
-    put("derivs", "derivs.okx.perp_cvd_30d_btc", cvd_30d, "BTC", "derived:taker(1d).cvd_30bar", "DERIVED", ts_30d, "closed_1d", swap_scope)
 
     ls_rows = (raw.get("ls_ratio") or {}).get("data") if isinstance(raw.get("ls_ratio"), dict) else []
     ls_top = ls_rows[0] if isinstance(ls_rows, list) and ls_rows else None
@@ -232,7 +268,7 @@ def collect_deribit_options(
     skew_s = float(cfg.get("future_skew_s", 600.0))
 
     end_ms = int(now_ts * 1000)
-    start_ms = end_ms - 365 * 86400 * 1000
+    start_ms = end_ms - 367 * 86400 * 1000
     endpoints = {
         "perp": "https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL",
         "dvol": f"https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&resolution=1D&start_timestamp={start_ms}&end_timestamp={end_ms}",
@@ -255,7 +291,7 @@ def collect_deribit_options(
 
     bucket: dict[str, dict[str, Any]] = {}
 
-    def put(key: str, val: Any, unit: str, up_path: str, epi: str, ts: float | None, cadence: str, scope: str) -> None:
+    def put(key: str, val: Any, unit: str, up_path: str, epi: str, ts: float | None, cadence: str, scope: str, **quality) -> None:
         bucket[key] = make_metric(
             value=val,
             unit=unit,
@@ -266,7 +302,7 @@ def collect_deribit_options(
             max_age_h=float(m_ages[cadence]),
             future_skew_s=skew_s,
             scope=scope,
-            cadence=cadence,
+            cadence=cadence, **quality,
         )
 
     perp_res = (raw.get("perp") or {}).get("result") if isinstance(raw.get("perp"), dict) else {}
@@ -288,10 +324,25 @@ def collect_deribit_options(
 
     # DVOL + percentile + IV-RV spread
     dvol_data = ((raw.get("dvol") or {}).get("result") or {}).get("data") if isinstance(raw.get("dvol"), dict) else []
-    dvol_series = [float(r[4]) for r in (dvol_data or []) if isinstance(r, list) and len(r) >= 5 and r[4] is not None]
-    dvol_cur = round(dvol_series[-1], 2) if dvol_series else None
-    dvol_pctl = percentile_rank(dvol_series, dvol_cur) if (dvol_cur is not None and len(dvol_series) >= 30) else None
-    dvol_ts = epoch_seconds(dvol_data[-1][0], allow_ms=True) if (isinstance(dvol_data, list) and dvol_data) else p_ts
+    end = int(now_ts)//86400*86400
+    closed = {}
+    for row in dvol_data or []:
+        if isinstance(row,list) and len(row)>=5:
+            ms, value = num_or_none(row[0]), num_or_none(row[4])
+            if ms is not None and not ms%86400000 and ms/1000 < end:
+                t = int(ms/1000)
+                closed[t] = value if closed.get(t,value)==value else None
+    dvol_series = []
+    for i in range(1,366):
+        value = closed.get(end-i*86400)
+        if value is None:
+            break
+        dvol_series.append(value)
+    dvol_cur = round(dvol_series[0], 2) if dvol_series else None
+    dvol_pctl = percentile_rank(dvol_series,dvol_series[0]) if len(dvol_series)==365 else None
+    dvol_ts = end if dvol_series else None
+    put("derivs.deribit.dvol_days",len(dvol_series),"days","derived:dvol.consecutive",
+        "DERIVED",dvol_ts,"closed_1d","deribit_btc_options")
     rv30 = binance_ctx.get("rv30_pct")
     iv_rv = round(dvol_cur - rv30, 2) if (dvol_cur is not None and rv30 is not None) else None
 
@@ -305,12 +356,36 @@ def collect_deribit_options(
     put_oi = call_oi = 0.0
     exp_oi: dict[str, float] = {}
     atm_iv_candidates: list[tuple[float, float]] = []
-    for item in opt_rows or []:
-        if not isinstance(item, dict):
+    contracts = {}
+    invalid = repeats = 0
+    conflicts = set()
+    for item in opt_rows if isinstance(opt_rows,list) else []:
+        if not isinstance(item,dict):
+            invalid += 1
             continue
         name = str(item.get("instrument_name") or "")
-        oi_c = float(item.get("open_interest") or 0.0)
         parts = name.split("-")
+        oi_c = num_or_none(item.get("open_interest"))
+        if (len(parts)!=4 or parts[0]!="BTC" or not parts[1] or parts[3] not in ("P","C")
+                or (num_or_none(parts[2]) or 0)<=0 or oi_c is None or oi_c<0):
+            invalid += 1
+            continue
+        if name in contracts:
+            if contracts[name] != item:
+                conflicts.add(name)
+            else:
+                repeats += 1
+        contracts[name] = item
+    sides = {name[-1] for name in contracts}
+    complete = not invalid and not conflicts and sides == {"C","P"}
+    put("derivs.deribit.option_coverage",
+        [len(contracts),invalid,repeats,len(conflicts),sorted(sides),complete] if opt_rows else None,
+        "rows","derived:book_summary.coverage","DERIVED", now_ts if opt_rows else None,
+        "live_snapshot",opt_scope,notes=["Unique, invalid, repeats, conflicts, sides, returned rows usable. Exchange universe unverified."])
+    opt_rows = list(contracts.values()) if complete else []
+    for item in opt_rows:
+        parts = item["instrument_name"].split("-")
+        oi_c = float(item["open_interest"])
         if len(parts) >= 4:
             exp, strike_s, cp = parts[1], parts[2], parts[3]
             exp_oi[exp] = exp_oi.get(exp, 0.0) + oi_c
@@ -333,13 +408,19 @@ def collect_deribit_options(
     atm_iv = round(min(atm_iv_candidates, key=lambda x: x[0])[1], 2) if atm_iv_candidates else None
     opt_ts = now_ts if opt_rows else None
 
-    put("derivs.deribit.opt_total_oi_contracts", tot_oi, "contracts", "book_summary.sum_oi", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
-    put("derivs.deribit.opt_put_oi_contracts", round(put_oi, 1) if opt_rows else None, "contracts", "book_summary.put_oi", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
-    put("derivs.deribit.opt_call_oi_contracts", round(call_oi, 1) if opt_rows else None, "contracts", "book_summary.call_oi", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_total_oi_contracts", tot_oi, "contracts", "book_summary.sum_oi", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_put_oi_contracts", round(put_oi, 1) if opt_rows else None, "contracts", "book_summary.put_oi", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_call_oi_contracts", round(call_oi, 1) if opt_rows else None, "contracts", "book_summary.call_oi", "DERIVED", opt_ts, "live_snapshot", opt_scope)
     put("derivs.deribit.opt_put_call_oi_ratio", pc_ratio, "ratio", "derived:put_oi/call_oi", "DERIVED", opt_ts, "live_snapshot", opt_scope)
-    put("derivs.deribit.opt_atm_iv", atm_iv, "vol_pts", "book_summary.nearest_atm_mark_iv", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
-    put("derivs.deribit.opt_largest_expiry", largest_exp, "label_neutral", "book_summary.largest_oi_expiry", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
-    put("derivs.deribit.opt_largest_expiry_oi_contracts", largest_exp_oi, "contracts", "book_summary.largest_oi_contracts", "OBSERVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_atm_iv", atm_iv, "vol_pts", "book_summary.nearest_atm_mark_iv", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_largest_expiry", largest_exp, "label_neutral", "book_summary.largest_oi_expiry", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+    put("derivs.deribit.opt_largest_expiry_oi_contracts", largest_exp_oi, "contracts", "book_summary.largest_oi_contracts", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+    if not complete:
+        for key, env in bucket.items():
+            if "book_summary." in env["source"] and not key.endswith("option_coverage"):
+                env.update(value=None, status="CONFLICT" if conflicts else "MISSING",
+                           reason="conflicting_contract" if conflicts else "incomplete_option_chain")
+
 
     counts = count_statuses(bucket)
     if p_px is None and dvol_cur is None and tot_oi is None:

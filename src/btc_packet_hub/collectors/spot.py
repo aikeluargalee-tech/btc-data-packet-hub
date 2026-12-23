@@ -9,7 +9,7 @@ from btc_packet_hub.fetcher import combine_digests, fetch_json_with_meta
 from btc_packet_hub.indicators import (
     KlineBar,
     absorption_proxies,
-    book_bands,
+    book_bands, publish_depth, contiguous,
     ema,
     parse_binance_klines,
     realized_vol_30d,
@@ -49,7 +49,7 @@ def collect_binance_spot(
         "k15m": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=100",
         "k1h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=750",
         "k4h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=120",
-        "k1d": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=260",
+        "k1d": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=400",
         "depth": "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=100",
     }
     if raw_override is not None:
@@ -69,14 +69,15 @@ def collect_binance_spot(
         live_px is None or not 0.01 <= live_px <= 1e8)
     if bad_tick:
         live_px = None
-    invalid_h, invalid_d = [], []
+    invalid_h, invalid_d, invalid_q = [], [], []
+    hour = int(now_ts)//3600*3600
     if live_px is not None:
         live_px = round(live_px, 2)
 
-    bars_15m = parse_binance_klines(raw.get("k15m"), now_ts)
-    bars_1h = parse_binance_klines(raw.get("k1h"), now_ts, invalid=invalid_h)
-    bars_4h = parse_binance_klines(raw.get("k4h"), now_ts)
-    bars_1d = parse_binance_klines(raw.get("k1d"), now_ts, invalid=invalid_d)
+    bars_15m = parse_binance_klines(raw.get("k15m"), now_ts, step=900, invalid=invalid_q)
+    bars_1h = parse_binance_klines(raw.get("k1h"), now_ts, step=3600, invalid=invalid_h)
+    bars_4h = parse_binance_klines(raw.get("k4h"), now_ts, step=14400)
+    bars_1d = parse_binance_klines(raw.get("k1d"), now_ts, step=86400, invalid=invalid_d)
 
     def put(
         sec: str,
@@ -110,8 +111,9 @@ def collect_binance_spot(
         )
 
     # --- 1D STRUCTURE ---
-    d1_ts = float(bars_1d[-1].open_ts) if bars_1d else None
-    d1_closes = [b.close for b in bars_1d]
+    d1_ts = float(bars_1d[-1].close_ts + 1) if bars_1d else None
+    days = contiguous(bars_1d, 86400, hour//86400*86400)
+    d1_closes = [b.close for b in days[-259:]]
     d1_last = bars_1d[-1] if bars_1d else None
     d1_sma50 = sma(d1_closes, 50)
     d1_sma200 = sma(d1_closes, 200)
@@ -119,7 +121,10 @@ def collect_binance_spot(
     d1_atr14 = wilder_atr(bars_1d, 14)
     d1_adx14 = wilder_adx(bars_1d, 14)
     d1_rsi14 = wilder_rsi(d1_closes, 14)
-    d1_rv30, d1_rv30_pctl = realized_vol_30d(d1_closes)
+    d1_rv30, d1_rv30_pctl = realized_vol_30d([b.close for b in days])
+    put("structure", "structure.binance.rv_coverage", [len(days), min(365,max(0,len(days)-30))],
+        "rows", "derived:klines(1d).coverage", "DERIVED", d1_ts, "closed_1d",
+        notes=["Consecutive closes and available 30-return samples. Require 31 and 395 closes for RV and yearly rank."])
     d1_vol_sma9 = sma([b.volume for b in bars_1d], 9)
     st_scope = "binance_btcusdt_closed_utc"
 
@@ -147,7 +152,7 @@ def collect_binance_spot(
     put("structure", "structure.binance.d1_fractal_floor_usd", frac["floor"], "USD", "derived:klines(1d).fractal_7bar_floor", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
 
     # --- 4H STRUCTURE ---
-    h4_ts = float(bars_4h[-1].open_ts) if bars_4h else None
+    h4_ts = float(bars_4h[-1].close_ts + 1) if bars_4h else None
     h4_last = bars_4h[-1] if bars_4h else None
     h4_closes = [b.close for b in bars_4h]
     put("structure", "structure.binance.h4_close_usd", round(h4_last.close, 2) if h4_last else None, "USD", "klines(4h).close", "OBSERVED", h4_ts, "closed_4h", scope=st_scope)
@@ -165,12 +170,12 @@ def collect_binance_spot(
         put("structure", f"structure.binance.{tag}_live_pos_pct", pos, "pct", f"derived:klines(4h).{tag}_pos", "DERIVED", h4_ts, "closed_4h", scope=st_scope)
 
     # --- 1H STRUCTURE & VOLUME PROFILES (24h, 7d, 30d) ---
-    h1_ts = float(bars_1h[-1].open_ts) if bars_1h else None
+    h1_ts = float(bars_1h[-1].close_ts + 1) if bars_1h else None
     h1_last = bars_1h[-1] if bars_1h else None
     put("structure", "structure.binance.h1_close_usd", round(h1_last.close, 2) if h1_last else None, "USD", "klines(1h).close", "OBSERVED", h1_ts, "closed_1h", scope=st_scope)
     put("structure", "structure.binance.h1_atr14_usd", wilder_atr(bars_1h, 14), "USD", "derived:klines(1h).atr14", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
-    put("structure", "structure.binance.h1_rolling_vwap_7d_usd", rolling_vwap(bars_1h, 168), "USD", "derived:klines(1h).vwap_168", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
-    put("structure", "structure.binance.h1_rolling_vwap_30d_usd", rolling_vwap(bars_1h, 720), "USD", "derived:klines(1h).vwap_720", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
+    put("structure", "structure.binance.h1_rolling_vwap_7d_usd", rolling_vwap(contiguous(bars_1h,3600,hour), 168), "USD", "derived:klines(1h).vwap_168", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
+    put("structure", "structure.binance.h1_rolling_vwap_30d_usd", rolling_vwap(contiguous(bars_1h,3600,hour), 720), "USD", "derived:klines(1h).vwap_720", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
 
     # Legacy candle extrema, including crossed fallback references.
     if len(bars_1h) >= 24 and live_px is not None:
@@ -198,21 +203,29 @@ def collect_binance_spot(
     spot_ts = now_ts if live_px is not None else None
     put("spot_flow", "spot_flow.binance.spot_usd", live_px, "USD", "ticker/price.price", "OBSERVED", spot_ts, "live_snapshot", conflict_reason="invalid_spot" if bad_tick else None)
 
-    m15_ts = float(bars_15m[-1].open_ts) if bars_15m else None
-    put("spot_flow", "spot_flow.binance.spot_cvd_15m_btc", spot_cvd_btc(bars_15m, 1), "BTC", "derived:klines(15m).cvd_1bar", "DERIVED", m15_ts, "closed_15m")
-    put("spot_flow", "spot_flow.binance.spot_cvd_1h_btc", spot_cvd_btc(bars_15m, 4), "BTC", "derived:klines(15m).cvd_4bar", "DERIVED", m15_ts, "closed_15m")
-    put("spot_flow", "spot_flow.binance.spot_cvd_1h_1hbars_btc", spot_cvd_btc(bars_1h, 1), "BTC", "derived:klines(1h).cvd_1bar", "DERIVED", h1_ts, "closed_1h")
-    put("spot_flow", "spot_flow.binance.spot_cvd_4h_btc", spot_cvd_btc(bars_1h, 4), "BTC", "derived:klines(1h).cvd_4bar", "DERIVED", h1_ts, "closed_1h")
-    put("spot_flow", "spot_flow.binance.spot_cvd_24h_btc", spot_cvd_btc(bars_1h, 24), "BTC", "derived:klines(1h).cvd_24bar", "DERIVED", h1_ts, "closed_1h")
-    put("spot_flow", "spot_flow.binance.spot_cvd_7d_btc", spot_cvd_btc(bars_1h, 168), "BTC", "derived:klines(1h).cvd_168bar", "DERIVED", h1_ts, "closed_1h")
-    put("spot_flow", "spot_flow.binance.spot_cvd_30d_btc", spot_cvd_btc(bars_1h, 720), "BTC", "derived:klines(1h).cvd_720bar", "DERIVED", h1_ts, "closed_1h")
+    m15_ts = float(bars_15m[-1].close_ts + 1) if bars_15m else None
+    for tag, step, count, end in (
+        ("15m", 900, 1, int(now_ts)//900*900), ("1h", 900, 4, int(now_ts)//900*900),
+        ("1h_aligned", 900, 4, hour), ("1h_1hbars", 3600, 1, hour),
+        ("4h", 3600, 4, hour), ("24h", 3600, 24, hour),
+        ("7d", 3600, 168, hour), ("30d", 3600, 720, hour)):
+        bars, invalid = (bars_15m, invalid_q) if step == 900 else (bars_1h, invalid_h)
+        rows = contiguous(bars, step, end)[-count:]
+        bad = any(end-count*step <= t < end for t in invalid) or any(
+            not 0 <= b.taker_buy_base <= b.volume for b in rows)
+        put("spot_flow", f"spot_flow.binance.spot_cvd_{tag}_btc",
+            spot_cvd_btc(rows,count) if not bad and len(rows)==count else None,
+            "BTC", f"derived:BTCUSDT.klines({step}s).cvd_{count}bar", "DERIVED",
+            end if rows else None, "closed_15m" if step==900 and tag!="1h_aligned" else "closed_1h",
+            conflict_reason="invalid_or_conflicting_slot" if bad else None,
+            missing_reason="incomplete_cvd_window", notes=[f"UTC [{end-count*step},{end}) {len(rows)}/{count}"])
 
     d1_net_taker = round(2.0 * d1_last.taker_buy_base - d1_last.volume, 2) if d1_last else None
     d1_tbr = round((d1_last.taker_buy_base / d1_last.volume) * 100.0, 2) if (d1_last and d1_last.volume > 0) else None
     put("spot_flow", "spot_flow.binance.last_1d_net_taker_btc", d1_net_taker, "BTC", "derived:klines(1d).net_taker", "DERIVED", d1_ts, "closed_1d")
     put("spot_flow", "spot_flow.binance.last_1d_taker_buy_ratio_pct", d1_tbr, "pct", "derived:klines(1d).taker_buy_ratio", "DERIVED", d1_ts, "closed_1d")
 
-    ab = absorption_proxies(bars_15m, window=8)
+    ab = absorption_proxies(contiguous(bars_15m,900,int(now_ts)//900*900), window=8)
     put("spot_flow", "spot_flow.binance.spot_delta_15m_btc", ab["delta_15m_btc"], "BTC", "derived:klines(15m).delta_last", "DERIVED", m15_ts, "closed_15m")
     put("spot_flow", "spot_flow.binance.spot_delta_prev_15m_btc", ab["delta_prev_15m_btc"], "BTC", "derived:klines(15m).delta_prev", "DERIVED", m15_ts, "closed_15m")
     put("spot_flow", "spot_flow.binance.spot_cvd_slope_15m", ab["cvd_slope_15m"], "ratio", "derived:klines(15m).cvd_slope_8b", "DERIVED", m15_ts, "closed_15m")
@@ -223,16 +236,9 @@ def collect_binance_spot(
     put("spot_flow", "spot_flow.binance.recent_high_15m_4b_usd", ab["recent_high_4b_usd"], "USD", "klines(15m).recent_high_4b", "OBSERVED", m15_ts, "closed_15m")
 
     depth = raw.get("depth") if isinstance(raw.get("depth"), dict) else {}
-    mid_px = live_px
-    if depth.get("bids") and depth.get("asks"):
-        mid_px = (float(depth["bids"][0][0]) + float(depth["asks"][0][0])) / 2.0
-    bands = book_bands(depth.get("bids"), depth.get("asks"), mid_px)
+    bands = book_bands(depth.get("bids"), depth.get("asks"), live_px)
     depth_ts = now_ts if depth.get("bids") else None
-    for bkey, btag in (("0.5", "0_5pct"), ("1.0", "1pct"), ("2.0", "2pct")):
-        b = bands.get(bkey) or {}
-        put("spot_flow", f"spot_flow.binance.l2_bid_{btag}_btc", b.get("bid_btc"), "BTC", f"depth.band_{bkey}.bid_btc", "OBSERVED", depth_ts, "live_snapshot")
-        put("spot_flow", f"spot_flow.binance.l2_ask_{btag}_btc", b.get("ask_btc"), "BTC", f"depth.band_{bkey}.ask_btc", "OBSERVED", depth_ts, "live_snapshot")
-        put("spot_flow", f"spot_flow.binance.l2_imb_{btag}_pct", b.get("imb_pct"), "pct", f"depth.band_{bkey}.imb_pct", "DERIVED", depth_ts, "live_snapshot")
+    publish_depth(put, "binance", bands, depth_ts, "binance_btcusdt")
 
     all_m: dict[str, dict[str, Any]] = {}
     for s in sections.values():
@@ -265,7 +271,7 @@ def collect_binance_spot(
         metrics_counts=counts,
         reasons=errors,
     )
-    context = {"bars_1h": bars_1h, "bars_1d": bars_1d, "live_px": live_px, "rv30_pct": d1_rv30}
+    context = {"invalid_h": invalid_h, "bars_1h": bars_1h, "bars_1d": bars_1d, "live_px": live_px, "rv30_pct": d1_rv30}
     return health, sections, context
 
 
@@ -338,16 +344,30 @@ def collect_spot_venues(
     cb_candles = raw.get("cb_candles") if isinstance(raw.get("cb_candles"), list) else []
     bin_bars_1h: list[KlineBar] = binance_ctx.get("bars_1h") or []
     bin_by_open = {b.open_ts: b.close for b in bin_bars_1h}
-    prem_24h_samples: list[float] = []
+    end = int(now_ts)//3600*3600
+    prices, bad = {}, {t for t in binance_ctx.get("invalid_h", []) if end-86400 <= t < end}
     for row in cb_candles:
-        if isinstance(row, list) and len(row) >= 5:
-            ots = int(row[0])
-            if ots + 3600 <= int(now_ts) and ots in bin_by_open and bin_by_open[ots] > 0:
-                prem_24h_samples.append(((float(row[4]) / bin_by_open[ots]) - 1.0) * 10000.0)
-    prem_24h_avg = round(sum(prem_24h_samples[:24]) / len(prem_24h_samples[:24]), 2) if len(prem_24h_samples) >= 6 else None
-    h1_ts = float(bin_bars_1h[-1].open_ts) if bin_bars_1h else None
+        if not isinstance(row, list) or len(row)<5:
+            continue
+        t, price = num_or_none(row[0]), num_or_none(row[4])
+        if t is None or not end-86400 <= t < end or t%3600:
+            continue
+        if not price or price < 0 or prices.get(t,price) != price:
+            bad.add(t)
+        prices[t] = price
+    samples = [(prices[t]/bin_by_open[t]-1)*10000 for t in range(end-86400,end,3600)
+               if t in prices and t in bin_by_open and t not in bad]
+    prem_24h_avg = round(sum(samples)/24,2) if len(samples)==24 else None
+    h1_ts = max((t+3600 for t in prices if t in bin_by_open and t not in bad),default=None)
+    put("spot_flow.coinbase_vs_binance.premium_24h_matched_hours", len(samples), "hours",
+        "derived:cb_binance_matched", "DERIVED", h1_ts, "closed_1h", "coinbase_vs_binance")
     put("spot_flow.coinbase_vs_binance.premium_24h_avg_bps", prem_24h_avg, "bps", "derived:cb_1h_vs_binance_1h", "DERIVED", h1_ts, "closed_1h", "coinbase_vs_binance")
 
+    premium = bucket["spot_flow.coinbase_vs_binance.premium_24h_avg_bps"]
+    if bad:
+        premium.update(status="CONFLICT", reason="invalid_or_conflicting_premium_slot")
+    elif prem_24h_avg is None:
+        premium.update(reason=f"matched_{len(samples)}_of_24_hours")
     counts = count_statuses(bucket)
     if cb_px is None and kr_px is None:
         status = "OFFLINE"

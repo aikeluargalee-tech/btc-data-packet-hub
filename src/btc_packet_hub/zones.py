@@ -14,7 +14,7 @@ from .indicators import KlineBar, pivots, rolling_vwap, volume_profile, wilder_a
 DAY = 86400
 WEEK = 7 * DAY
 STEP = {"15m": 900, "1h": 3600, "4h": 14400, "1d": DAY, "1w": WEEK}
-REQUEST = {"15m": 100, "1h": 750, "4h": 120, "1d": 260}
+REQUEST = {"15m": 100, "1h": 750, "4h": 120, "1d": 400}
 LOOKBACK = {"15m": 64, "1h": 72, "4h": 60, "1d": 120, "1w": 24}
 PREFIX = "structure.binance.sr.zones."
 
@@ -48,12 +48,12 @@ def weeks(days, end):
 
 
 def history(raw, cutoff):
-    """Keep the separate legacy series intact. Reject all copies of duplicate slots."""
+    """Keep the separate legacy series intact. Collapse equal slots and quarantine conflicting copies."""
     tables, quality = {}, []
     for frame, requested in REQUEST.items():
         step = STEP[frame]
         rows = raw.get("k" + frame)
-        table, seen = {}, set()
+        table, seen = {}, {}
         invalid = duplicates = 0
         for row in rows if isinstance(rows, list) else []:
             try:
@@ -64,10 +64,12 @@ def history(raw, cutoff):
                     raise ValueError
                 t = ms // 1000
                 if t in seen:
+                    if seen[t] == row:
+                        continue
                     duplicates += 1
                     table.pop(t, None)
                     continue
-                seen.add(t)
+                seen[t] = row
                 if int(row[6]) not in ((t + step) * 1000 - 1, (t + step - 1) * 1000):
                     raise ValueError
                 o, h, low, c, v = (float(row[i]) for i in range(1, 6))

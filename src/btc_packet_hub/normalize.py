@@ -181,13 +181,22 @@ def build_master_packet(
     ts = float(now_ts) if now_ts is not None else dt.datetime.now(UTC).timestamp()
     cfg = config or load_contract()
 
-    h_bin, s_bin, bin_ctx = spot.collect_binance_spot(ts, cfg, raw_override=binance_raw)
-    h_venues, b_venues = spot.collect_spot_venues(ts, cfg, bin_ctx, raw_override=spot_venues_raw)
-    h_okx, s_okx = derivs.collect_okx_market(ts, cfg, raw_override=okx_raw)
-    h_der, b_der = derivs.collect_deribit_options(ts, cfg, bin_ctx, raw_override=deribit_raw)
-    h_net, b_net = network.collect_bitcoin_network(ts, cfg, raw_override=network_raw)
-    h_ocm, s_ocm = onchain_macro.collect_onchain_macro(ts, cfg, bin_ctx, raw_override=onchain_macro_raw)
-    h_news, news_sec = news.collect_news_rss(ts, cfg, raw_override=news_raw)
+    def isolated(collector, *args, raw_override):
+        try:
+            return collector(*args, raw_override=raw_override)
+        except (TypeError, AttributeError, LookupError, ArithmeticError, ValueError) as exc:
+            # Reuse the collector's empty schema without another network attempt.
+            result = collector(*args, raw_override={})
+            result[0].update(status="OFFLINE", reasons=["malformed_input:"+type(exc).__name__])
+            return result
+
+    h_bin, s_bin, bin_ctx = isolated(spot.collect_binance_spot, ts, cfg, raw_override=binance_raw)
+    h_venues, b_venues = isolated(spot.collect_spot_venues, ts, cfg, bin_ctx, raw_override=spot_venues_raw)
+    h_okx, s_okx = isolated(derivs.collect_okx_market, ts, cfg, raw_override=okx_raw)
+    h_der, b_der = isolated(derivs.collect_deribit_options, ts, cfg, bin_ctx, raw_override=deribit_raw)
+    h_net, b_net = isolated(network.collect_bitcoin_network, ts, cfg, raw_override=network_raw)
+    h_ocm, s_ocm = isolated(onchain_macro.collect_onchain_macro, ts, cfg, bin_ctx, raw_override=onchain_macro_raw)
+    h_news, news_sec = isolated(news.collect_news_rss, ts, cfg, raw_override=news_raw)
 
     sections: dict[str, Any] = {name: {} for name in ALL_SECTIONS}
     sections["structure"].update(s_bin["structure"])
@@ -239,6 +248,9 @@ def build_master_packet(
     for sec_name, body in sections.items():
         m_map = body.get("metrics") if sec_name == "news" else body
         for mkey, env in m_map.items():
+            sid = env["source"].split(":")[0]
+            if env["status"] == "STALE" and spokes.get(sid, {}).get("required"):
+                gaps.append(f"{mkey}:STALE")
             if env["status"] in ("MISSING", "CONFLICT"):
                 if (env["status"] == "MISSING" and env.get("reason") == "complete_empty_legacy_fractal"
                         and mkey in {"structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd"}):

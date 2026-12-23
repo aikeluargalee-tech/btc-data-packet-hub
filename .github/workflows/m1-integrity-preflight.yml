@@ -1,0 +1,33 @@
+name: M1 integrity preflight
+on:
+  push:
+    branches: [review/m1-integrity-e1ea648]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dev tools
+        run: python -m pip install -e ".[dev]"
+      - name: Run M1 tests
+        run: python -m pytest -q
+      - name: Build and validate without publishing
+        run: |
+          mkdir -p "$RUNNER_TEMP/m1-integrity"
+          cp data/master_packet_v1.json "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
+          python -m btc_packet_hub build --out "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
+          python -m btc_packet_hub validate "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
+          python -m btc_packet_hub health "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
+          git diff --exit-code -- data/master_packet_v1.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m1-integrity-preflight-packet
+          path: ${{ runner.temp }}/m1-integrity/master_packet_v1.json
+          retention-days: 3
+          if-no-files-found: error
