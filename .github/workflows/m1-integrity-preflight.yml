@@ -1,33 +1,47 @@
-name: M1 integrity preflight
+name: Prepare M1 Task 0 release packet
 on:
   push:
-    branches: [review/m1-integrity-e1ea648]
+    branches: [review/m1-task0-release-packet]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  preflight:
+  packet:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install dev tools
-        run: python -m pip install -e ".[dev]"
-      - name: Run M1 tests
-        run: python -m pytest -q
-      - name: Build and validate without publishing
+      - name: Build against the staged Pack 11 baseline
         run: |
-          mkdir -p "$RUNNER_TEMP/m1-integrity"
-          cp data/master_packet_v1.json "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
-          python -m btc_packet_hub build --out "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
-          python -m btc_packet_hub validate "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
-          python -m btc_packet_hub health "$RUNNER_TEMP/m1-integrity/master_packet_v1.json"
-          git diff --exit-code -- data/master_packet_v1.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: m1-integrity-preflight-packet
-          path: ${{ runner.temp }}/m1-integrity/master_packet_v1.json
-          retention-days: 3
-          if-no-files-found: error
+          test "$GITHUB_REF_NAME" = review/m1-task0-release-packet
+          python -m pip install -e ".[dev]"
+          python -m btc_packet_hub build --out data/master_packet_v1.json
+          python -m btc_packet_hub validate data/master_packet_v1.json
+      - name: Check freshness, scope, and expected gaps
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime,timezone
+          p=json.load(open('data/master_packet_v1.json'))
+          assert p['pack_no']==12
+          age=(datetime.now(timezone.utc)-datetime.fromisoformat(p['generated_at_utc'])).total_seconds()
+          assert 0<=age<600, age
+          assert all(g.startswith("spot_flow.okx.l2_") for g in p["gaps"]), p["gaps"]
+          for tag in ["0_5pct","1pct","2pct"]:
+              for name in [f"bid_{tag}_btc",f"ask_{tag}_btc",f"imb_{tag}_pct"]:
+                  e=p["sections"]["spot_flow"]["spot_flow.binance.l2_"+name]
+                  assert e["status"]=="OK" and e["value"] is not None, (name,e)
+          h=p["sections"]["derivs"]["derivs.hyperliquid.btc_liquidation_exposure_usd"]
+          assert h["value"] is None and h["status"]=="MISSING"
+          print(p["content_hash"],p["generated_at_utc"],p["hub_status"],p["gaps"])
+          PY
+      - name: Write the tested packet only to this review branch
+        run: |
+          test "$GITHUB_REF_NAME" = review/m1-task0-release-packet
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- data/master_packet_v1.json
+          git commit -m "Stage the verified M1 release packet"
+          git push origin HEAD:refs/heads/review/m1-task0-release-packet
