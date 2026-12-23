@@ -19,30 +19,27 @@ class KlineBar:
     taker_buy_base: float
 
 
-def parse_binance_klines(raw: Any, now_ts: float) -> list[KlineBar]:
+def parse_binance_klines(raw: Any, now_ts: float, *, invalid: list[int] | None = None) -> list[KlineBar]:
     """Parse Binance Vision klines and strictly exclude forming bars (close_ts > now_ts)."""
     if not isinstance(raw, list):
         return []
     bars: list[KlineBar] = []
     for row in raw:
-        if not isinstance(row, (list, tuple)) or len(row) < 10:
+        start = -1
+        try:
+            start, end = int(row[0]), int(row[6])
+            if end > now_ts * 1000:
+                continue
+            bar = KlineBar(start // 1000, end // 1000, *(float(row[i]) for i in (1, 2, 3, 4, 5, 9)))
+            if not (0.01 <= bar.low <= min(bar.open, bar.close)
+                    <= max(bar.open, bar.close) <= bar.high <= 1e8
+                    and math.isfinite(bar.volume) and math.isfinite(bar.taker_buy_base)):
+                raise ValueError
+        except (ValueError, TypeError, IndexError, KeyError, OverflowError):
+            if invalid is not None:
+                invalid.append(start // 1000)
             continue
-        open_s = int(int(row[0]) // 1000)
-        close_s = int(int(row[6]) // 1000)
-        if close_s > int(now_ts):
-            continue
-        bars.append(
-            KlineBar(
-                open_ts=open_s,
-                close_ts=close_s,
-                open=float(row[1]),
-                high=float(row[2]),
-                low=float(row[3]),
-                close=float(row[4]),
-                volume=float(row[5]),
-                taker_buy_base=float(row[9]),
-            )
-        )
+        bars.append(bar)
     bars.sort(key=lambda b: b.open_ts)
     return bars
 
@@ -161,24 +158,64 @@ def rolling_vwap(bars: Sequence[KlineBar], count: int) -> float | None:
     return round(pv / vol_sum, 2)
 
 
-def volume_profile(bars: Sequence[KlineBar], bin_size: float = 100.0, va_pct: float = 0.70) -> dict[str, float] | None:
+MAX_PROFILE_BINS = 2048
+MAX_PROFILE_ALLOCATIONS = 250_000
+
+
+@dataclass(frozen=True, slots=True)
+class Distribution:
+    width: float
+    target: float
+    input_btc: float
+    allocated_btc: float
+    area_btc: float
+    levels: dict[str, float] | None
+    # Sparse allocation including slots touched only by zero-volume candles.
+    bins: dict[int, float]
+
+    def rows(self):
+        return [[i*self.width, (i+1)*self.width, self.bins.get(i, 0.0),
+                 self.bins.get(i, 0.0)/self.allocated_btc if self.allocated_btc else None,
+                 "gap" if i not in self.bins else "zero" if not self.bins[i] else "allocated"]
+                for i in range(min(self.bins), max(self.bins)+1)]
+
+
+def distribution(bars: Sequence[KlineBar], bin_size: float = 100.0,
+                 va_pct: float = 0.70) -> Distribution:
+    """Validate the complete grid before allocating. Inputs must already be closed."""
     if not bars:
-        return None
+        raise ValueError("empty_window")
+    if not math.isfinite(bin_size) or bin_size <= 0 or not 0 < va_pct <= 1:
+        raise ValueError("invalid_profile_parameters")
+    first, last, work = math.inf, -math.inf, 0
+    for b in bars:
+        if not (0 < b.low <= b.high <= 1e8 and math.isfinite(b.volume) and b.volume >= 0):
+            raise ValueError("invalid_profile_input")
+        if not math.isfinite(b.high / bin_size):
+            raise ValueError("profile_grid_limit")
+        low, high = math.floor(b.low / bin_size), math.floor(b.high / bin_size)
+        first, last = min(first, low), max(last, high)
+        work += high - low + 1
+        if last - first + 1 > MAX_PROFILE_BINS or work > MAX_PROFILE_ALLOCATIONS:
+            raise ValueError("profile_grid_limit")
+
     bins: dict[int, float] = {}
     for b in bars:
-        if b.volume <= 0:
-            continue
-        lo_idx = int(math.floor(b.low / bin_size))
-        hi_idx = int(math.floor(b.high / bin_size))
-        span = max(1, hi_idx - lo_idx + 1)
-        per_bin = b.volume / span
-        for idx in range(lo_idx, hi_idx + 1):
-            bins[idx] = bins.get(idx, 0.0) + per_bin
-    if not bins:
-        return None
-    ordered = sorted(bins.items())
-    poc_pos = max(range(len(ordered)), key=lambda i: ordered[i][1])
+        low, high = math.floor(b.low / bin_size), math.floor(b.high / bin_size)
+        per_bin = b.volume / (high - low + 1)
+        if b.volume and not per_bin:
+            raise ValueError("allocation_underflow")
+        for i in range(low, high + 1):
+            bins[i] = bins.get(i, 0.0) + per_bin
+    ordered = sorted((i, v) for i, v in bins.items() if v > 0)
+    source = sum(b.volume for b in bars)
     total = sum(v for _, v in ordered)
+    if not math.isfinite(total) or not math.isfinite(source) or not math.isclose(
+            source, total, rel_tol=1e-10, abs_tol=1e-12):
+        raise ValueError("volume_conservation")
+    if not ordered:
+        return Distribution(bin_size, va_pct, source, total, 0.0, None, bins)
+    poc_pos = max(range(len(ordered)), key=lambda i: ordered[i][1])
     target = total * va_pct
     lo_pos = hi_pos = poc_pos
     acc = ordered[poc_pos][1]
@@ -194,7 +231,27 @@ def volume_profile(bars: Sequence[KlineBar], bin_size: float = 100.0, va_pct: fl
     poc = round((ordered[poc_pos][0] + 0.5) * bin_size, 2)
     val = round(ordered[lo_pos][0] * bin_size, 2)
     vah = round((ordered[hi_pos][0] + 1.0) * bin_size, 2)
-    return {"poc": poc, "val": val, "vah": vah}
+    if not 0 <= val <= poc <= vah <= 1e8 or not math.isfinite(acc):
+        raise ValueError("volume_profile_ordering_violation")
+    return Distribution(bin_size, va_pct, source, total, acc,
+                        {"poc": poc, "val": val, "vah": vah}, bins)
+
+
+def volume_profile(bars: Sequence[KlineBar], bin_size: float = 100.0,
+                   va_pct: float = 0.70) -> dict[str, float] | None:
+    """Compatibility view for S/R and historical snapshots."""
+    try:
+        return distribution(bars, bin_size, va_pct).levels
+    except ValueError:
+        return None
+
+
+def pivots(bars: Sequence[KlineBar], side: str) -> list[int]:
+    """Return confirmed centre indices, retaining ties as in legacy daily fractals."""
+    extreme = max if side == "high" else min
+    prices = [getattr(b, side) for b in bars]
+    return [i for i in range(3, len(bars) - 3)
+            if prices[i] == extreme(prices[i - 3:i + 4])]
 
 
 def swing_levels_7bar(bars: Sequence[KlineBar], ref_price: float | None) -> dict[str, float | None]:
@@ -202,14 +259,8 @@ def swing_levels_7bar(bars: Sequence[KlineBar], ref_price: float | None) -> dict
     sub = bars[-120:]
     if len(sub) < 7:
         return {"upper": None, "lower": None, "floor": None}
-    highs: list[float] = []
-    lows: list[float] = []
-    for i in range(3, len(sub) - 3):
-        win = sub[i - 3 : i + 4]
-        if sub[i].high >= max(b.high for b in win):
-            highs.append(sub[i].high)
-        if sub[i].low <= min(b.low for b in win):
-            lows.append(sub[i].low)
+    highs = [sub[i].high for i in pivots(sub, "high")]
+    lows = [sub[i].low for i in pivots(sub, "low")]
     floor_px = round(min(lows), 2) if lows else round(min(b.low for b in sub), 2)
     if ref_price is None:
         return {

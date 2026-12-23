@@ -10,11 +10,22 @@ from typing import Any
 from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
 from btc_packet_hub.collectors import derivs, network, news, onchain_macro, spot
 from btc_packet_hub.crosscheck import build_cross_checks
-from btc_packet_hub.envelope import check_bounds, count_statuses
+from btc_packet_hub.envelope import check_bounds, count_statuses, make_metric
 from btc_packet_hub.fetcher import read_json_file, sha256_prefixed
 from btc_packet_hub.timefmt import UTC, parse_iso_utc, to_display_dual, to_iso_sgt, to_iso_utc
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "contract_v1.json"
+
+HEATMAP_KEY = "derivs.hyperliquid.btc_liquidation_exposure_usd"
+HEATMAP_REASON = "optional_disabled_no_verified_redistributable_market_wide_source"
+HEATMAP_SOURCE = "m1:optional_capability_disabled"
+
+
+def disabled_heatmap(key, env):
+    return (key == HEATMAP_KEY and env["status"] == "MISSING"
+            and env.get("reason") == HEATMAP_REASON and env.get("source") == HEATMAP_SOURCE
+            and env["value"] is None and env.get("as_of_utc") is None)
+
 
 ALL_SECTIONS = (
     "structure",
@@ -185,6 +196,12 @@ def build_master_packet(
     sections["spot_flow"].update(s_okx["spot_flow"])
     sections["derivs"].update(s_okx["derivs"])
     sections["derivs"].update(b_der)
+    sections["derivs"][HEATMAP_KEY] = make_metric(
+        value=None, unit="USD", source=HEATMAP_SOURCE, epistemic_class="DERIVED",
+        as_of_ts=None, now_ts=ts, max_age_h=0, scope="hyperliquid_btc_optional",
+        missing_reason=HEATMAP_REASON,
+        notes=["Conditional exposure unavailable. No provider observation, reference price, "
+               "levels, totals, proximity or 24h/1W/1M history. No collection enabled."])
     sections["onchain"].update(s_ocm["onchain"])
     sections["flows"].update(s_ocm["flows"])
     sections["macro"].update(s_ocm["macro"])
@@ -223,6 +240,11 @@ def build_master_packet(
         m_map = body.get("metrics") if sec_name == "news" else body
         for mkey, env in m_map.items():
             if env["status"] in ("MISSING", "CONFLICT"):
+                if (env["status"] == "MISSING" and env.get("reason") == "complete_empty_legacy_fractal"
+                        and mkey in {"structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd"}):
+                    continue
+                if sec_name == "derivs" and disabled_heatmap(mkey, env):
+                    continue
                 gaps.append(f"{mkey}:{env['status']}")
     for xc in cross_checks:
         if xc["status"] == "CONFLICT":

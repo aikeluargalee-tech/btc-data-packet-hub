@@ -118,6 +118,10 @@
 
     .error-box { border: 1px solid var(--bad); color: var(--bad); background: var(--surface); padding: 12px 14px; border-radius: 8px; }
     footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+    #sr-summary, #vp-summary { overflow-wrap: anywhere; line-height: 1.45; font-variant-numeric: tabular-nums; }
+    #sr-summary p, #vp-summary p { margin: 0; padding: 5px 0; }
+    #sr-summary p + p, #vp-summary p + p { border-top: 1px solid var(--border); }
+    .metrics-table .rows { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 48ch; }
   </style>
 </head>
 <body>
@@ -146,6 +150,23 @@
     </header>
 
     <div id="error-host"></div>
+
+    <section aria-labelledby="vp-heading">
+      <h2 id="vp-heading">Binance BTCUSDT · Volume profiles · 1h candles</h2>
+      <div id="vp-summary" class="card"></div>
+    </section>
+
+    <aside class="card" aria-label="BTC liquidation exposure">
+      <p id="exposure-note"></p>
+      <a href="https://coinmarketcap.com/charts/liquidation-heatmap/?type=exact&amp;coin=bitcoin"
+         rel="noreferrer noopener" target="_blank">Manual chart on CoinMarketCap ↗</a>
+    </aside>
+
+    <section aria-labelledby="sr-heading">
+      <h2 id="sr-heading">Binance support and resistance</h2>
+      <div id="sr-summary" class="card"></div>
+      <button id="sr-filter" type="button">Inspect S/R evidence</button>
+    </section>
 
     <section aria-labelledby="spokes-heading">
       <h2 id="spokes-heading">Direct Source Collectors (Standalone · Unblended)</h2>
@@ -246,6 +267,7 @@
 
       function fmtValue(v) {
         if (v === null || v === undefined) return "null";
+        if (Array.isArray(v) && Array.isArray(v[0])) return v.map(row => row.join(" · ")).join(" | ");
         if (Array.isArray(v)) return v.length ? v.join(", ") : "[]";
         if (typeof v === "number") {
           return Math.abs(v) >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v);
@@ -258,17 +280,197 @@
       let lastCopyMessage = "";
       const copyTimers = new WeakMap();
 
+      function oldReference(key, value) {
+        if (!/\.(h1_(support|resistance)_72b|d1_fractal_(upper|lower|floor))_usd$/.test(key)
+            || lastPacket?.sections?.structure?.["structure.binance.sr.h1.coverage"]) return "";
+        const spot = lastPacket?.sections?.spot_flow?.["spot_flow.binance.spot_usd"]?.value;
+        const side = !Number.isFinite(spot) || !Number.isFinite(value) ? "unknown"
+          : spot === value ? "at" : spot > value ? "above" : "below";
+        return `Legacy reference · spot ${side} · eligibility and coverage unverified`;
+      }
+
       function metricLine(key, env) {
         if (!env) return `- \`${key}\`: MISSING (key absent)`;
         const val = fmtValue(env.value);
         const unit = env.unit ? ` ${env.unit}` : "";
         const meta = [env.status || "UNKNOWN", env.epistemic_class || "UNKNOWN"];
+        if (oldReference(key, env.value)) meta.push(oldReference(key, env.value));
         if (env.as_of_utc) meta.push(dualFromIso(env.as_of_utc));
         if (env.age_h !== null && env.age_h !== undefined) meta.push(`age ${env.age_h.toFixed(2)}h`);
         if (env.scope) meta.push(`scope:${env.scope}`);
         if (env.reason) meta.push(`reason:${env.reason}`);
         if (env.notes && env.notes.length) meta.push(env.notes.join("; "));
         return `- \`${key}\`: **${val}${env.value === null ? "" : unit}** [${meta.join(" · ")}]`;
+      }
+
+      function exposureNote(pkt) {
+        const e = pkt.sections?.derivs?.["derivs.hyperliquid.btc_liquidation_exposure_usd"];
+        const reason = !e ? "absent from this packet"
+          : e.status === "MISSING" && e.reason === "optional_disabled_no_verified_redistributable_market_wide_source"
+            ? "no verified market-wide source cleared for redistribution" : "unverified source";
+        return "Hyperliquid BTC · conditional liquidation exposure (USD) unavailable · " + reason +
+          " · no reference price, levels, totals, proximity or 24h/1W/1M history";
+      }
+
+      function profileSummary(pkt) {
+        const m = pkt.sections?.structure || {};
+        const base = "structure.binance.";
+        const get = (tag,k) => m[base+"profile."+tag+"."+k];
+        const state = e => [e?.status || "MISSING",e?.reason].filter(Boolean).join(" ");
+        const stamp = t => Number.isFinite(t) ? new Date(t*1000).toISOString().slice(0,16)+"Z" : "—";
+        const band = (lo,hi) => fmtValue(lo)+(hi===lo ? "" : "–"+fmtValue(hi));
+        const rolling = ["vp24h","vp7d","vp30d"];
+        const anchors = ["anchor_4h_high","anchor_4h_low","anchor_1d_high","anchor_1d_low"];
+        const lines = ["Binance BTCUSDT · 1h candle estimate · USDT (legacy USD) · Δ POC 1h / 24h"];
+        for (const tag of rolling) {
+          const key = base+tag+"_";
+          const coverage = m[key+"coverage"], c = coverage?.value;
+          const levels = ["poc","vah","val"].map(k => m[key+k+"_usd"]);
+          const text = levels.map((e,i) => ["POC","VAH","VAL"][i]+" "+(e?.value == null ? "—" : fmtValue(e.value))).join(" · ");
+          const states = [...new Set(levels.map(state))];
+          const quality = c ? c[1]+"/"+c[0]+" bars · "+c[8]+" · input "+state(coverage)+" "+dualFromIso(coverage.as_of_utc)
+            +(c[3]!==c[4] ? " · required "+stamp(c[4]) : "") : "coverage unverified";
+          const moves = [1,24].map(h => {
+            const e=get(tag,"move_"+h+"h"), v=e?.value?.[4];
+            return e?.status==="OK" && Number.isFinite(v) ? (v>0?"+":"")+fmtValue(v) : state(e);
+          });
+          lines.push(tag.slice(2).toUpperCase()+" · "+text+" · "+states.join(", ")+" · "+quality+
+            (c ? " · Δ "+moves.join(" / ") : ""));
+        }
+        if (!get("vp24h","stats")) return lines.concat("Older packet · profile details and migration unavailable");
+        lines.push("Anchors · origin → confirmed (UTC) · closed hours · POC / VAH / VAL");
+        for (const tag of anchors) {
+          const meta=get(tag,"anchor"), a=meta?.value, c=a?.[8], levels=get(tag,"levels");
+          lines.push(tag.slice(7).replace("_"," ")+" · "+stamp(a?.[4])+" → "+stamp(a?.[5])+
+            " · "+(c ? c[1]+"/"+c[0]+" through "+stamp(c[3])+" · " : "")+
+            (levels?.value?.length ? levels.value.map(x=>fmtValue(x)).join(" / ")+" · " : "")+
+            [a?.[9],state(meta),state(levels)].filter((v,i,list)=>v && list.indexOf(v)===i).join(" "));
+        }
+        const spot = pkt.sections?.spot_flow?.["spot_flow.binance.spot_usd"];
+        const px=spot?.value;
+        const rankable=spot?.status==="OK" && Number.isFinite(px);
+        const distance=(lo,hi)=>Math.max(0,lo-px,px-hi);
+        const nodes=[], links=[], issues=[];
+        for (const tag of [...rolling,...anchors]) {
+          const n=get(tag,"nodes"), l=m[base+"overlap."+tag];
+          if (n?.status==="OK") nodes.push(...n.value.map(r=>[tag,...r]));
+          else issues.push(tag+" nodes "+state(n));
+          if (l?.status==="OK") links.push(...l.value);
+          else issues.push(tag+" links "+state(l)+" "+(l?.as_of_utc || "—"));
+        }
+        function select(rows,index) {
+          if (!rankable) return [];
+          const gap=r=>distance(r[index],r[index+1]);
+          rows.sort((a,b)=>gap(a)-gap(b));
+          if (index===3) rows.sort((a,b)=>Number(a[12]==="near")-Number(b[12]==="near"));
+          return rows.slice(0,3);
+        }
+        const ns=select(nodes,2), ls=select(links,3);
+        lines.push((rankable ? "Overlaps first · nearest by profile edge to "+fmtValue(px)+" at "+dualFromIso(spot.as_of_utc) : "Ranking unavailable · spot "+state(spot))+
+          " · omitted available nodes "+(nodes.length-ns.length)+", links "+(links.length-ls.length));
+        for (const [tag,kind,lo,hi,,btc,share] of ns)
+          lines.push(tag+" "+kind+" "+band(lo,hi)+" · "+btc.toFixed(4)+" BTC · "+(100*share).toFixed(2)+"%");
+        for (const r of ls)
+          lines.push(r[0]+" "+r[2]+" "+band(r[3],r[4])+" "+r[12]+" "+band(r[8],r[9])+
+            " · gap "+fmtValue(r[11])+" · zone "+r[7]+" "+stamp(r[10]));
+        if (issues.length) lines.push("Unavailable · "+issues.join(" · "));
+        lines.push("Uniform allocation across touched 100 USDT bins · shared volume is related · near ≤100 USDT · full rows in JSON");
+        return lines;
+      }
+
+      function structureSummary(pkt) {
+        const m = pkt.sections?.structure || {};
+        const spot = pkt.sections?.spot_flow?.["spot_flow.binance.spot_usd"];
+        const env = k => m["structure.binance.sr." + k];
+        const val = k => env(k)?.value;
+        const time = t => Number.isFinite(t) ? dualFromIso(t * 1000) : "—";
+        const bounds = val("zones.bounds");
+        const frames = ["15m","1h","4h","1d","1w"];
+        const lines = [`Binance BTCUSDT · ${fmtValue(spot?.value)} USDT · ${spot?.status || "MISSING"} · ${dualFromIso(spot?.as_of_utc)} · Hub ${pkt.hub_status}`];
+        if (!env("zones.bounds")) {
+          lines.push("Older packet · zone history unavailable");
+          for (const name of ["support","resistance"]) {
+            const key = "structure.binance.h1_" + name + "_72b_usd";
+            if (m[key]) lines.push(`1h ${name} · ${fmtValue(m[key].value)} · ${oldReference(key,m[key].value) || "legacy reference"}`);
+          }
+          return lines;
+        }
+        const coverage = val("zones.missing") || [];
+        const issues = Object.entries(m).filter(([k,v]) => k.startsWith("structure.binance.sr.") && v.status !== "OK");
+        lines.push(`Zone coverage ${env("zones.complete")?.status || "unknown"} · ${coverage.join(", ") || "see frame windows"}` +
+          (issues.length ? ` · ${issues.length} flagged metrics · ${issues.slice(0,3).map(([k,v])=>k.split(".").pop()+" "+v.status).join(", ")}` : ""));
+        if (issues.length) {
+          const warnings = frames.flatMap(f=>["zones.history_"+f,"confluence.close_"+f].filter(k=>env(k) && env(k).status!=="OK"));
+          if (warnings.length) lines.push("Required inputs · "+warnings.map(k=>k.split(".").pop()+" "+env(k).status).join(", "));
+        }
+        const levels = Array.isArray(bounds) ? bounds : [];
+        const pos = (p,z) => !Number.isFinite(p) ? "unknown" : p < z[2] ? "below" : p > z[3] ? "above" : "inside";
+        const range = z => fmtValue(z[2]) + "–" + fmtValue(z[3]);
+        const close = f => env("confluence.close_" + f);
+        const selected = new Set();
+        const byKey = new Map((val("zones.points") || []).map(p=>[p[0],p]));
+        for (const side of ["inside","above","below"]) {
+          const matches = val("zones." + side);
+          if (!matches?.length) {
+            lines.push(side + " · " + (matches && !coverage.length && env("zones."+side)?.status === "OK" ? "none" : "unavailable or partial"));
+            continue;
+          }
+          for (const [id,distance] of matches.slice(0,side === "inside" ? matches.length : 1)) {
+            const z = levels.find(row=>row[1] === id);
+            if (!z) continue;
+            selected.add(id);
+            const points = z[6].map(k=>byKey.get(k)).filter(Boolean);
+            const refs = points.slice(0,3).map(p=>p[1]+" "+p[2]+" "+fmtValue(p[3]));
+            const groups = (val("confluence.sources") || []).find(r=>r[0] === id)?.[1] || [];
+            const notes = [...new Set(groups.flatMap(g=>[g[0], ...(g[5].length>1 && g[0]!=="related" ? ["shared slot"] : [])]))];
+            lines.push(`${side} · ${range(z)} · distance ${fmtValue(distance)} · ${id} · ${refs.join(", ")}` +
+              (points.length>3 ? ` +${points.length-3}` : "") + " · " + (notes.join(", ") || "source links unavailable"));
+          }
+        }
+        lines.push(`All containing + nearest by edge each side · ${levels.length-selected.size} zones omitted · evaluated ${dualFromIso(env("zones.bounds").as_of_utc)}`);
+        const daily = levels.filter(z=>z[6].some(k=>k.startsWith("1d/")));
+        const comparison = daily.find(z=>[close("1h"),close("4h")].every(c=>c?.status==="OK") &&
+          pos(close("1h").value,z)!==pos(close("4h").value,z));
+        if (comparison) lines.push(`Daily reference ${range(comparison)} · 1h close ${pos(close("1h").value,comparison)} / 4h close ${pos(close("4h").value,comparison)} · current bounds only`);
+        const latest = close("15m");
+        if (latest?.status === "OK" && spot?.status === "OK") {
+          const crossed = levels.filter(z=>["above","below"].includes(pos(spot.value,z)) &&
+            pos(spot.value,z)!==pos(latest.value,z) && z[5]*1000<=Date.parse(latest.as_of_utc));
+          if (crossed.length) lines.push(`Spot vs last 15m close · across ${crossed.map(range).slice(0,2).join(", ")}`+
+            (crossed.length>2 ? ` +${crossed.length-2}` : "")+" · live only");
+        }
+        const retained = [];
+        for (const f of frames) {
+          const c = close(f), prefix = "events."+f+".", cov = val(prefix+"coverage");
+          const log = val(prefix+"log");
+          if (log && env(prefix+"log")?.status==="OK") for (const e of log) retained.push([f,e]);
+          const trace = val("confluence.trace_"+f);
+          const e = trace?.[0];
+          const observed = c?.status==="OK" ? fmtValue(c.value) : c?.status || "unavailable";
+          const window = cov ? `${cov[3]}/${cov[2]} bars · ${cov[5].length} partial · omitted ${cov[6]} events / ${cov[7]} episodes` : "history unavailable";
+          lines.push(`${f} close ${observed} · ${dualFromIso(c?.as_of_utc)} · ${window}`);
+          if (e) {
+            const r = trace[4];
+            lines.push(`Retained ${f} [${env("confluence.trace_"+f)?.status}] · ${e[5].join(" ")} · ${fmtValue(e[3])}–${fmtValue(e[4])} · ${time(e[1])}` +
+              (r ? ` · visits ${r[8]}, breaches ${r[10]}, retests ${r[11]} (${r[6]})` : " · counts unavailable"));
+          }
+        }
+        retained.sort((a,b)=>b[1][1]-a[1][1]);
+        for (const flag of ["break","wick_return","retest"]) {
+          const match = retained.find(([,e])=>e[5].includes(flag));
+          if (match) {
+            const [f,e] = match;
+            lines.push(`Latest retained ${flag} · ${f} ${fmtValue(e[3])}–${fmtValue(e[4])} · close ${fmtValue(e[10])} · ${time(e[1])} · ${e[5].join(" ")}`);
+          } else if (flag==="retest") lines.push("Retest · none in retained logs or unavailable");
+        }
+        const trace = val("confluence.trace_15m");
+        if (trace?.length) {
+          const [e,z,points,groups] = trace;
+          const p = points.find(p=>p[2].startsWith("pivot")) || points[0];
+          lines.push(`15m historical version ${z[1]} · effective ${time(z[5])} · last overlap close ${fmtValue(e[10])} · ${groups.length} source groups`);
+          if (p) lines.push(`${p[1]} ${p[2]} ${fmtValue(p[3])} · origin ${time(p[4])} · knowable ${time(p[8])}`);
+        }
+        return lines;
       }
 
       function formatAiDataPacket(pkt) {
@@ -334,9 +536,13 @@
             "structure.binance.d1_sma200_usd", "structure.binance.d1_live_dist_ema21_pct", "structure.binance.d1_live_dist_sma200_pct",
             "structure.binance.d1_atr14_usd", "structure.binance.d1_rsi14", "structure.binance.d1_adx14", "structure.binance.d1_rv30_pct",
             "structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd", "structure.binance.d1_fractal_floor_usd",
+            "structure.binance.h1_close_usd",
+            ...Object.keys(secs.structure || {}).filter(k =>
+              /^structure\.binance\.sr\.(h1|d1)\.(coverage|result|window_|spot_vs_|nearest_|prior_|close_vs_)/.test(k)),
             "structure.binance.h1_support_72b_usd", "structure.binance.h1_resistance_72b_usd",
             "structure.binance.vp24h_poc_usd", "structure.binance.vp24h_vah_usd", "structure.binance.vp24h_val_usd",
-            "structure.binance.vp7d_poc_usd", "structure.binance.vp30d_poc_usd", "structure.binance.vp30d_vah_usd", "structure.binance.vp30d_val_usd",
+            "structure.binance.vp7d_poc_usd", "structure.binance.vp7d_vah_usd", "structure.binance.vp7d_val_usd",
+            "structure.binance.vp30d_poc_usd", "structure.binance.vp30d_vah_usd", "structure.binance.vp30d_val_usd",
           ]],
           ["3. Derivatives, Multi-TF Perp CVD & Options (OKX / Deribit)", secs.derivs, [
             "derivs.okx.perp_price_usd", "derivs.okx.basis_pct", "derivs.okx.oi_usd", "derivs.okx.oi_4h_delta_pct", "derivs.okx.oi_24h_delta_pct",
@@ -360,6 +566,7 @@
         for (const [heading, secData, keys] of keyGroups) {
           if (!secData || !Object.keys(secData).length) continue;
           lines.push("", `## ${heading}`);
+          if (secData === secs.structure) lines.push(...profileSummary(pkt), exposureNote(pkt), ...structureSummary(pkt));
           const list = keys || Object.keys(secData).sort();
           for (const k of list) {
             if (k in secData) {
@@ -473,7 +680,14 @@
         for (const r of filtered) {
           const tr = document.createElement("tr");
           tr.appendChild(el("th", "mono", r.key));
-          tr.appendChild(el("td", "mono num", fmtValue(r.env.value)));
+          if (r.key.startsWith("structure.binance.") && Array.isArray(r.env.value)) {
+            const cell = el("td","mono rows");
+            const detail = el("details");
+            detail.appendChild(el("summary","",r.env.value.length + " items"));
+            detail.appendChild(el("div","",JSON.stringify(r.env.value, null, 2)));
+            cell.appendChild(detail);
+            tr.appendChild(cell);
+          } else tr.appendChild(el("td", "mono num", fmtValue(r.env.value)));
           tr.appendChild(el("td", "mono", r.env.unit || "—"));
           const stTd = document.createElement("td");
           stTd.appendChild(statusPill(r.env.status));
@@ -481,7 +695,7 @@
           tr.appendChild(el("td", "mono", r.env.epistemic_class || "—"));
           tr.appendChild(el("td", "mono num", dualFromIso(r.env.as_of_utc)));
           tr.appendChild(el("td", "mono num", r.env.age_h === null || r.env.age_h === undefined ? "—" : r.env.age_h.toFixed(2)));
-          const extra = [r.env.source || ""];
+          const extra = [r.env.source || "", oldReference(r.key, r.env.value)];
           if (r.env.scope) extra.push(`scope:${r.env.scope}`);
           if (r.env.reason) extra.push(`reason:${r.env.reason}`);
           if (r.env.notes && r.env.notes.length) extra.push(r.env.notes.join("; "));
@@ -493,6 +707,9 @@
 
       function render(pkt) {
         lastPacket = pkt;
+        document.getElementById("exposure-note").textContent = exposureNote(pkt);
+        document.getElementById("vp-summary").replaceChildren(...profileSummary(pkt).map(line=>el("p","",line)));
+        document.getElementById("sr-summary").replaceChildren(...structureSummary(pkt).map(line=>el("p","",line)));
         document.getElementById("copy-packet-btn").disabled = false;
         document.getElementById("copy-json-btn").disabled = false;
         const packLabel = pkt.pack_no !== null && pkt.pack_no !== undefined ? `Pack #${pkt.pack_no}` : "Pack #—";
@@ -598,6 +815,14 @@
 
       document.getElementById("sec-filter").addEventListener("change", renderMetrics);
       document.getElementById("status-filter").addEventListener("change", renderMetrics);
+      document.getElementById("sr-filter").addEventListener("click", () => {
+        document.getElementById("sec-filter").value = "";
+        document.getElementById("status-filter").value = "";
+        const input = document.getElementById("search-input");
+        input.value = lastPacket?.sections?.structure?.["structure.binance.sr.zones.bounds"] ? "structure.binance.sr." : "structure.binance.";
+        renderMetrics();
+        input.focus();
+      });
       document.getElementById("search-input").addEventListener("input", renderMetrics);
       document.getElementById("copy-packet-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");

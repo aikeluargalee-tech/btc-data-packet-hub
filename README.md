@@ -38,3 +38,46 @@ python -m venv .venv
 ```
 Tools exposed: `get_snapshot(section?)`, `get_metric(key)`, `get_health()`, `list_metrics(section?, prefix?, status?)`.
 Resources exposed: `packet://master/v1`, `packet://master/v1/health`.
+
+### Binance hourly and daily point levels
+
+Search the explorer for `structure.binance.sr.`. Read coverage and result first.
+`h1.nearest_above` and `h1.nearest_below` show confirmed pivots strictly on each side
+of the ticker. An empty list in a complete search means no match in that window.
+Legacy resistance can be below spot. [Definitions and compatibility](docs/LEVELS.md).
+
+### Five-timeframe zone evidence
+
+Find `structure.binance.sr.zones.` in the explorer or Copy JSON. Check
+`complete` and `missing`, then join `above`, `inside` or `below` to `bounds`
+by version and `points` by source ID. [Definitions and replay](docs/ZONES.md).
+
+### Closed zone interactions
+
+Use Copy JSON or search for `structure.binance.sr.events.`. Read frame coverage
+before visits, close counts and retests. [Definitions and limits](docs/INTERACTIONS.md).
+
+### Mobile S/R summary and read-only queries
+
+The viewer and Copy data packet show nearby Binance zones, completed closes
+and dated interactions. Select **Inspect S/R evidence** to expand source rows.
+[Field guide and four PacketService examples](docs/CONFLUENCE.md).
+
+### Binance volume profiles
+
+The viewer and **Copy data packet** show 24H, 7D and 30D POC, VAH and VAL,
+closed hourly coverage, signed POC changes, confirmed pivot profiles and
+selected nodes and S/R links. BTC volume is estimated within each candle.
+See [field definitions and replay](docs/PAPER.md#rolling-volume-profile-coverage).
+Use **Copy JSON** for all bins. Example read-only PacketService calls follow.
+
+```python
+service.list_metrics(prefix="structure.binance.profile.")
+service.get_metric("structure.binance.profile.vp24h.nodes")
+service.get_snapshot("structure")
+service.get_health()
+```
+
+[Optional BTC liquidation exposure](docs/PAPER.md#optional-btc-liquidation-exposure-disabled)
+is disabled pending source verification. Its MISSING marker remains visible
+in JSON and MCP even when required hub health is OK.

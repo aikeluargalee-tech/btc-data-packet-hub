@@ -68,7 +68,7 @@ btc-master-data-packet-hub/
 ## 3. Core Architecture & Contract Details
 
 ### 3.1 Seven Direct Spokes (`config/contract_v1.json`)
-1. `binance_spot` (`data-api.binance.vision`): Spot price, L2 book bands (`book_bands`), closed `15m`/`1h`/`4h`/`1d` klines, SMA/EMA, Wilder RSI/ATR/ADX, 30d realized vol, rolling VWAP, Spot CVD (`15m`, `1h` from `15m` & `1h` bars, `4h`, `24h`, `7d`, `30d`), volume profiles (`vp24h`, `vp7d`, `vp30d` in `$100` bins), `72`-bar `1h` 7-bar swing levels (`h1_support_72b_usd`, `h1_resistance_72b_usd`), `15m` 8-bar absorption proxies.
+1. `binance_spot` (`data-api.binance.vision`): Spot price, L2 book bands (`book_bands`), closed `15m`/`1h`/`4h`/`1d` klines, SMA/EMA, Wilder RSI/ATR/ADX, 30d realized vol, rolling VWAP, Spot CVD (`15m`, `1h` from `15m` & `1h` bars, `4h`, `24h`, `7d`, `30d`), volume profiles (`vp24h`, `vp7d`, `vp30d` in `$100` bins), legacy hourly candle references (`h1_support_72b_usd`, `h1_resistance_72b_usd`), `15m` 8-bar absorption proxies.
 2. `okx_market` (OKX Public v5 REST): Spot reference + L2 bands, `BTC-USDT-SWAP` ticker, OI + `4h`/`24h` deltas, funding + percentile, Perp CVD (`15m`, `1h` from `15m` & `1h` bars, `4h`, `24h`, `7d`, `30d` via `taker-volume-contract?unit=0`), L/S account ratio.
 3. `deribit_options` (Deribit Public v2 JSON-RPC): `BTC-PERPETUAL`, DVOL + 1y percentile + IV-RV spread, options put/call OI, ATM IV, largest expiry.
 4. `spot_venues` (Coinbase + Kraken Public APIs): Coinbase spot + 24h rolling 1h-candle premium vs Binance, Kraken `XBTUSD`.
@@ -99,3 +99,43 @@ btc-master-data-packet-hub/
 2. **Remote Packet Support in MCP (Optional):** `PacketService` currently loads a local `master_packet_v1.json` file (`--packet`). An optional opt-in cache/sync mode against `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json` (passing `validate_public_https_url`) could let local MCP clients consume GitHub-hosted builds without manual `git pull`.
 3. **Additional Collectors / Metrics:** Any new primary source must stay zero-API-key (or cleanly optional/fail-closed), keep its own non-blended namespace, define domain bounds in `normalize.py`, add unit tests in `tests/`, and preserve `test_zero_upstream_project_dependencies` and `test_full_packet_passes_zero_judgement_lint`.
 4. **Pages UI Enhancements (`index.html`):** Keep dual `UTC` and `SGT (UTC+8)` formatting pinned explicitly, preserve `Pack #` and `Copy data packet` / `Copy JSON` ergonomics, and keep zero external runtime JS dependencies if possible.
+
+### Advanced S/R phase 1
+
+The Binance collector calls `levels.publish` for both searches. See [definitions](LEVELS.md).
+For the controlled replay run `python -m pytest -v tests/test_levels.py`.
+Inspect `list_metrics(prefix="structure.binance.sr.")`, then
+`get_metric("structure.binance.sr.h1.nearest_above")`, `get_snapshot("structure")` and
+`get_health()`. Check status, coverage and result before reading prices.
+
+### Advanced S/R phase 2
+
+Read [zones and replay](ZONES.md). Run `python -m pytest -v tests/test_zones.py`.
+Use `history(raw, cutoff)` and `snapshot(tables, cutoff)` in `zones.py` to
+reproduce frozen versions. Preserve the exact candle inputs and exclusive
+UTC clock when comparing results. Check `complete` and `prior_missing_*`.
+
+### Advanced S/R phase 3
+
+Run `python -m pytest -v tests/test_interactions.py`. Compare
+`structure.binance.sr.events.15m.coverage` and `.log` with the raw pre-open
+catalog. See [row order and replay windows](INTERACTIONS.md).
+
+### Advanced S/R phase 4
+
+See [source links and packet joins](CONFLUENCE.md). Run the full tests and
+check the embedded JavaScript, both copy buttons and old snapshots. A generic
+synthetic bundle with independently generated timeframes intentionally
+exercises conflicting extremes. The isolation test uses coherent intervals.
+
+### Volume profile checks
+
+Keep the existing 750 hourly Binance request. Production never runs
+tools/profile_study.py. Read the [profile field definitions](PAPER.md#rolling-volume-profile-coverage)
+before changing the grid, tie rules, anchor clocks or overlap semantics.
+Run the full suite, validate the saved packet and check health. Compare
+the three summary rows and raw JSON to the same PacketService structure
+snapshot on mobile, including an older packet and incomplete history.
+A healthy tick cannot fill a missing slot. Withhold links on partial zone
+coverage without suppressing healthy rolling levels. Verify that node
+lists, signed changes and anchor IDs survive normalization and indexing.

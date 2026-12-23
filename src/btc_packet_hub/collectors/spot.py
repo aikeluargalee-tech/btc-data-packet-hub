@@ -17,11 +17,15 @@ from btc_packet_hub.indicators import (
     sma,
     spot_cvd_btc,
     swing_levels_7bar,
-    volume_profile,
     wilder_adx,
     wilder_atr,
     wilder_rsi,
 )
+from btc_packet_hub.levels import publish
+from btc_packet_hub.profiles import publish_profiles
+from btc_packet_hub.profile_links import publish_links as publish_profile_links
+from btc_packet_hub.interactions import publish_events
+from btc_packet_hub.zones import publish_zones
 from btc_packet_hub.timefmt import num_or_none, parse_iso_utc
 
 
@@ -61,13 +65,18 @@ def collect_binance_spot(
 
     sections: dict[str, dict[str, dict[str, Any]]] = {"structure": {}, "spot_flow": {}}
     live_px = num_or_none((raw.get("ticker") or {}).get("price") if isinstance(raw.get("ticker"), dict) else None)
+    bad_tick = isinstance(raw.get("ticker"), dict) and raw["ticker"].get("price") is not None and (
+        live_px is None or not 0.01 <= live_px <= 1e8)
+    if bad_tick:
+        live_px = None
+    invalid_h, invalid_d = [], []
     if live_px is not None:
         live_px = round(live_px, 2)
 
     bars_15m = parse_binance_klines(raw.get("k15m"), now_ts)
-    bars_1h = parse_binance_klines(raw.get("k1h"), now_ts)
+    bars_1h = parse_binance_klines(raw.get("k1h"), now_ts, invalid=invalid_h)
     bars_4h = parse_binance_klines(raw.get("k4h"), now_ts)
-    bars_1d = parse_binance_klines(raw.get("k1d"), now_ts)
+    bars_1d = parse_binance_klines(raw.get("k1d"), now_ts, invalid=invalid_d)
 
     def put(
         sec: str,
@@ -80,6 +89,7 @@ def collect_binance_spot(
         cadence: str,
         *,
         scope: str = "binance_btcusdt",
+        missing_reason: str | None = None,
         conflict_reason: str | None = None,
         notes: list[str] | None = None,
     ) -> None:
@@ -94,6 +104,7 @@ def collect_binance_spot(
             future_skew_s=skew_s,
             scope=scope,
             cadence=cadence,
+            missing_reason=missing_reason,
             conflict_reason=conflict_reason,
             notes=notes,
         )
@@ -161,7 +172,7 @@ def collect_binance_spot(
     put("structure", "structure.binance.h1_rolling_vwap_7d_usd", rolling_vwap(bars_1h, 168), "USD", "derived:klines(1h).vwap_168", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
     put("structure", "structure.binance.h1_rolling_vwap_30d_usd", rolling_vwap(bars_1h, 720), "USD", "derived:klines(1h).vwap_720", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
 
-    # Nearest 72h 1H swing support & resistance (P01-compatible structural levels).
+    # Legacy candle extrema, including crossed fallback references.
     if len(bars_1h) >= 24 and live_px is not None:
         w72 = bars_1h[-72:]
         below_1h = [b.low for b in w72 if b.low < live_px]
@@ -173,18 +184,19 @@ def collect_binance_spot(
     put("structure", "structure.binance.h1_support_72b_usd", sup_1h, "USD", "derived:klines(1h).support_72b", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
     put("structure", "structure.binance.h1_resistance_72b_usd", res_1h, "USD", "derived:klines(1h).resistance_72b", "DERIVED", h1_ts, "closed_1h", scope=st_scope)
 
-    for hrs, vtag in ((24, "vp24h"), (168, "vp7d"), (720, "vp30d")):
-        vp = volume_profile(bars_1h[-hrs:]) if len(bars_1h) >= min(hrs, 24) else None
-        vp_c = None
-        if vp and not (vp["val"] <= vp["poc"] <= vp["vah"]):
-            vp_c = "volume_profile_ordering_violation"
-        put("structure", f"structure.binance.{vtag}_poc_usd", vp["poc"] if vp else None, "USD", f"derived:klines(1h).{vtag}_poc", "DERIVED", h1_ts, "closed_1h", scope=st_scope, conflict_reason=vp_c)
-        put("structure", f"structure.binance.{vtag}_vah_usd", vp["vah"] if vp else None, "USD", f"derived:klines(1h).{vtag}_vah", "DERIVED", h1_ts, "closed_1h", scope=st_scope, conflict_reason=vp_c)
-        put("structure", f"structure.binance.{vtag}_val_usd", vp["val"] if vp else None, "USD", f"derived:klines(1h).{vtag}_val", "DERIVED", h1_ts, "closed_1h", scope=st_scope, conflict_reason=vp_c)
+    sections["structure"]["structure.binance.d1_fractal_floor_usd"]["notes"] = [
+        "Legacy minimum confirmed pivot low or raw minimum, independent of spot"]
+    publish(put, sections["structure"], bars_1h, invalid_h, "h1", live_px, bad_tick)
+    publish(put, sections["structure"], bars_1d, invalid_d, "d1", live_px, bad_tick)
+    publish_zones(put, raw, now_ts, live_px, bad_tick)
+    publish_events(put, raw, now_ts)
+
+    publish_profiles(put, raw.get("k1h"), now_ts, sections["structure"])
+    publish_profile_links(put, sections["structure"], now_ts)
 
     # --- SPOT FLOW: Live price, MULTI-TIMEFRAME SPOT CVD (15m/1h/4h/24h/7d/30d), 15m proxies, L2 ---
     spot_ts = now_ts if live_px is not None else None
-    put("spot_flow", "spot_flow.binance.spot_usd", live_px, "USD", "ticker/price.price", "OBSERVED", spot_ts, "live_snapshot")
+    put("spot_flow", "spot_flow.binance.spot_usd", live_px, "USD", "ticker/price.price", "OBSERVED", spot_ts, "live_snapshot", conflict_reason="invalid_spot" if bad_tick else None)
 
     m15_ts = float(bars_15m[-1].open_ts) if bars_15m else None
     put("spot_flow", "spot_flow.binance.spot_cvd_15m_btc", spot_cvd_btc(bars_15m, 1), "BTC", "derived:klines(15m).cvd_1bar", "DERIVED", m15_ts, "closed_15m")

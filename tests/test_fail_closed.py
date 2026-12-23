@@ -7,6 +7,9 @@ from test_collectors import _build
 
 
 def test_offline_okx_does_not_poison_binance_or_deribit(primary_bundle: dict) -> None:
+    # The generic fixture generates each interval independently and conflicts on OHLC.
+    from test_zones import make_raw
+    primary_bundle["binance_spot"] = make_raw()
     primary_bundle["okx_market"] = {}
     pkt = _build(primary_bundle)
     assert pkt["spokes"]["binance_spot"]["status"] == "OK"
