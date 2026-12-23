@@ -8,7 +8,7 @@
       "urls": [
         "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",
         "https://data-api.binance.vision/api/v3/klines",
-        "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=100"
+        "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000"
       ],
       "required": true
     },

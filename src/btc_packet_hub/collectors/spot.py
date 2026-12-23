@@ -50,7 +50,7 @@ def collect_binance_spot(
         "k1h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=750",
         "k4h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=120",
         "k1d": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=400",
-        "depth": "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=100",
+        "depth": "https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000",
     }
     if raw_override is not None:
         raw = raw_override
@@ -236,7 +236,7 @@ def collect_binance_spot(
     put("spot_flow", "spot_flow.binance.recent_high_15m_4b_usd", ab["recent_high_4b_usd"], "USD", "klines(15m).recent_high_4b", "OBSERVED", m15_ts, "closed_15m")
 
     depth = raw.get("depth") if isinstance(raw.get("depth"), dict) else {}
-    bands = book_bands(depth.get("bids"), depth.get("asks"), live_px)
+    bands = book_bands(depth.get("bids"), depth.get("asks"))
     depth_ts = now_ts if depth.get("bids") else None
     publish_depth(put, "binance", bands, depth_ts, "binance_btcusdt")
 
