@@ -88,3 +88,33 @@ def test_live_entry_with_recorded_read(monkeypatch, tmp_path, capsys):
             result = json.loads(capsys.readouterr().out)
             assert result["metric"]["value"] is None and result["current"]["status"] == "STALE"
         path.write_text(json.dumps(packet))
+
+
+def test_persisted_identity_across_failures():
+    def missing(prev):
+        return ck.collect(json.loads(json.dumps(prev)), reader=lambda:1/0, clock=lambda:T+90)
+
+    def shifted(seconds, label):
+        return html(t=T+seconds, **{"from":T+seconds-86400}).replace("03:00", label)
+
+    first = sample()
+    changed = html().replace("9518035", "9518036")
+    older = shifted(-300, "02:55")
+    newer = shifted(300, "03:05")
+    lost = missing(first)
+    assert lost["status"] == "MISSING" and missing(lost) == lost
+    assert sample(prev=lost)["snapshot_state"] == "unchanged"
+    assert sample(prev=lost, page=older)["reason"] == "clock_regression"
+    for failed in (missing(lost), sample(901, first), sample(-1, first), sample(prev=first, page="bad")):
+        assert failed["value"] is None and "reference_usd" not in failed
+        revision = sample(prev=failed, page=changed)
+        assert revision["reason"] == "same_clock_revision"
+        blocked = missing(missing(revision))
+        for page in (older, "bad", newer, html(), changed):
+            blocked = sample(prev=json.loads(json.dumps(blocked)), page=page)
+            assert blocked["quarantined"] and blocked["value"] is None
+            assert blocked["accepted_sha256"] == first["accepted_sha256"]
+            assert blocked["accepted_utc"] == first["as_of_utc"]
+        recovered = sample(360, blocked, newer)
+        assert recovered["snapshot_state"] == "advanced" and not recovered["quarantined"]
+        assert recovered["accepted_utc"] > first["accepted_utc"]

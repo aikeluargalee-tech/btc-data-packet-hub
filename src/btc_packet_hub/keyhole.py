@@ -1,5 +1,6 @@
 """Optional current BTC model. No historical windows or exchange observations."""
 import datetime as dt
+import hashlib
 import json
 import re
 import time
@@ -92,6 +93,15 @@ def parse(html):
     return t, ref, sorted(levels)
 
 
+def fingerprint(ref, levels):
+    # Sorted model rows only. Normalize equivalent JSON integer/float spellings.
+    def number(x):
+        return int(x) if type(x) is float and x.is_integer() else x
+    rows = sorted([number(x) for x in row] for row in levels)
+    data = json.dumps([number(ref), rows], separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def collect(previous=None, *, reader=fetch, clock=time.time):
     env = make_metric(value=None, unit="USD", source=SOURCE, epistemic_class="ESTIMATED",
                       as_of_ts=None, now_ts=clock(), max_age_h=.25, scope=SCOPE,
@@ -101,6 +111,19 @@ def collect(previous=None, *, reader=fetch, clock=time.time):
                              "Rows: side, price USD, modeled USD, signed distance %, nearest, largest.",
                              "Current only. 7D and 30D unverified."])
     try:
+        # Carry only the accepted identity and quarantine through every failure.
+        if isinstance(previous, dict):
+            for field in ("accepted_utc", "accepted_sha256", "quarantined"):
+                if field in previous:
+                    env[field] = previous[field]
+            if previous.get("value") and previous.get("status") == "OK":
+                saved = fingerprint(previous["reference_usd"], previous["value"])
+                env.setdefault("accepted_utc", previous["as_of_utc"])
+                if env.setdefault("accepted_sha256", saved) != saved:
+                    env["quarantined"] = True
+            elif previous.get("reason") == "same_clock_revision":
+                env.setdefault("accepted_utc", previous["as_of_utc"])
+                env["quarantined"] = True
         html = reader()
         now = clock()
         env.update(received_utc=to_iso_utc(now), received_sgt=to_iso_sgt(now))
@@ -112,17 +135,16 @@ def collect(previous=None, *, reader=fetch, clock=time.time):
             return dict(env, status="CONFLICT", reason="future_model")
         if now-t > 900:
             return dict(env, status="STALE", reason="expired_model")
+        digest = fingerprint(ref, levels)
+        old = env.get("accepted_utc")
         state = "first"
-        if (isinstance(previous, dict) and previous.get("reason") == "same_clock_revision"
-                and previous.get("as_of_utc") == env["as_of_utc"]):
-            return dict(env, status="CONFLICT", reason="same_clock_revision")
-        if isinstance(previous, dict) and previous.get("value"):
-            old = previous["as_of_utc"]
+        if old:
             if old > env["as_of_utc"]:
                 return dict(env, status="CONFLICT", reason="clock_regression")
             state = "unchanged" if old == env["as_of_utc"] else "advanced"
-            if state == "unchanged" and (levels != previous["value"] or ref != previous["reference_usd"]):
-                return dict(env, status="CONFLICT", reason="same_clock_revision")
+            if state == "unchanged" and (env.get("quarantined") or digest != env.get("accepted_sha256")):
+                return dict(env, status="CONFLICT", reason="same_clock_revision", quarantined=True)
+        env.update(accepted_utc=env["as_of_utc"], accepted_sha256=digest, quarantined=False)
         return dict(env, value=levels, reference_usd=ref, status="OK", reason=None, snapshot_state=state)
     except Exception as exc:
         if env.get("received_utc"):
