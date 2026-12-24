@@ -157,6 +157,7 @@
     </section>
 
     <aside class="card" aria-label="BTC liquidation exposure">
+      <div id="model" style="white-space:pre-line;overflow-wrap:anywhere"></div>
       <p id="exposure-note"></p>
       <a href="https://coinmarketcap.com/charts/liquidation-heatmap/?type=exact&amp;coin=bitcoin"
          rel="noreferrer noopener" target="_blank">Manual chart on CoinMarketCap ↗</a>
@@ -278,7 +279,7 @@
       let allRows = [];
       let lastPacket = null, rawText = "";
       // Mirror config/contract_v1.json. Only the projection is aged.
-      const limits = {live_snapshot:2, closed_15m:1.5, closed_1h:4, closed_4h:10,
+      const limits = {ck_model:0.25,live_snapshot:2, closed_15m:1.5, closed_1h:4, closed_4h:10,
         closed_1d:52, onchain_daily:96, tradfi_bday:120, weekly:240, news_cycle:2};
       function currentView(original, now=Date.now()) {
         const p = JSON.parse(JSON.stringify(original));
@@ -290,7 +291,7 @@
           e.expiry = end ? new Date(end).toISOString() : null;
           if (e.status !== "OK") return;
           if (!end || ("value" in e && e.value == null)) e.status="MISSING";
-          else if (t>now+600000) e.status="CONFLICT";
+          else if (t>now+(e.cadence==="ck_model"?0:600000)) e.status="CONFLICT";
           else if (now>end) e.status="STALE";
           if (e.status!=="OK") e.reason="read_time_"+e.status.toLowerCase();
         }
@@ -350,6 +351,31 @@
         if (env.reason) meta.push(`reason:${env.reason}`);
         if (env.notes && env.notes.length) meta.push(env.notes.join("; "));
         return `- \`${key}\`: **${val}${env.value === null ? "" : unit}** [${meta.join(" · ")}]`;
+      }
+
+      const modelKey="derivs.cryptokeyhole.btc_model";
+      let modelTimer;
+      function modelNote(pkt) {
+        const e=pkt.sections?.derivs?.[modelKey];
+        if (!e) return "";
+        const lines=["CryptoKeyhole · BTC modeled liquidation levels within ±15% · "+e.status,
+          "Binance, Bybit, Bitget, OKX perpetual OI estimates · current only · 7D/30D unverified",
+          "Hourly collection · expires after 15 min · observed "+dualFromIso(e.as_of_utc)+
+          " · received "+dualFromIso(e.received_utc)+" · expires "+dualFromIso(e.expiry)];
+        const rows=e.value, ref=e.reference_usd;
+        if (e.status==="OK" && Number.isFinite(ref) && ref>0 && Array.isArray(rows) && rows.length &&
+            rows.every(r=>Array.isArray(r) && r.length===6 && ["long","short"].includes(r[0]) &&
+              r.slice(1,4).every(Number.isFinite) && r[2]>0 && Math.abs(r[3])<=15 &&
+              (r[0]==="short"?r[1]>ref:r[1]<ref) && Math.abs((r[1]/ref-1)*100-r[3])<.00001)) {
+          const usd=x=>"$"+x.toLocaleString("en-US",{maximumFractionDigits:2});
+          lines.push("Provider reference "+usd(ref)+" USD (not synchronized Binance spot) · "+e.snapshot_state);
+          for (const [side,p,u,d,near,big] of rows) if (near||big)
+            lines.push(side+" "+[near?"nearest":"",big?"largest":""].filter(Boolean).join("/")+
+              " "+usd(p)+" ("+(d>0?"+":"")+d.toFixed(2)+"%) · "+usd(u)+" USD estimated");
+          lines.push((rows.length-rows.filter(r=>r[4]||r[5]).length)+" other levels in raw JSON");
+        } else lines.push("Unavailable · "+(e.reason||"invalid snapshot"));
+        lines.push("CryptoKeyhole https://cryptokeyhole.com/bitcoin-liquidation-heatmap/ · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ · normalized, distances recalculated");
+        return lines.join("\n");
       }
 
       function exposureNote(pkt) {
@@ -618,7 +644,7 @@
         for (const [heading, secData, keys] of keyGroups) {
           if (!secData || !Object.keys(secData).length) continue;
           lines.push("", `## ${heading}`);
-          if (secData === secs.structure) lines.push(...profileSummary(pkt), exposureNote(pkt), ...structureSummary(pkt));
+          if (secData === secs.structure) lines.push(...profileSummary(pkt), modelNote(pkt), exposureNote(pkt), ...structureSummary(pkt));
           const list = keys || Object.keys(secData).sort();
           for (const k of list) {
             if (k in secData) {
@@ -732,7 +758,8 @@
         for (const r of filtered) {
           const tr = document.createElement("tr");
           tr.appendChild(el("th", "mono", r.key));
-          if (r.key.startsWith("structure.binance.") && Array.isArray(r.env.value)) {
+          if (r.key===modelKey) tr.appendChild(el("td","mono rows",r.env.status==="OK" ? "See modeled levels above and raw JSON" : "Unavailable"));
+          else if (r.key.startsWith("structure.binance.") && Array.isArray(r.env.value)) {
             const cell = el("td","mono rows");
             const detail = el("details");
             detail.appendChild(el("summary","",r.env.value.length + " items"));
@@ -762,6 +789,11 @@
         lastPacket = pkt;
         pkt = currentView(pkt);
         document.getElementById("clock-dual").textContent=dualFromIso(Date.now());
+        const model=pkt.sections?.derivs?.[modelKey];
+        clearTimeout(modelTimer);
+        if (model?.status==="OK")
+          modelTimer=setTimeout(()=>render(lastPacket),Math.max(1,Date.parse(model.expiry)-Date.now()+1));
+        document.getElementById("model").textContent = modelNote(pkt);
         document.getElementById("exposure-note").textContent = exposureNote(pkt);
         document.getElementById("vp-summary").replaceChildren(...profileSummary(pkt).map(line=>el("p","",line)));
         document.getElementById("sr-summary").replaceChildren(...structureSummary(pkt).map(line=>el("p","",line)));
@@ -888,6 +920,7 @@
         copyText(e.currentTarget, "Copy JSON", rawText, "Raw JSON copied");
       });
 
+      document.addEventListener("visibilitychange",()=>{if(!document.hidden && lastPacket) render(lastPacket);});
       setInterval(()=>{if(lastPacket) render(lastPacket);}, 60000);
       fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
         .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })

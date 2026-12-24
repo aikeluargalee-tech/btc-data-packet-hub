@@ -97,6 +97,7 @@
     "news_rss": 2.0
   },
   "metric_max_age_h": {
+    "ck_model": 0.25,
     "live_snapshot": 2.0,
     "closed_15m": 1.5,
     "closed_1h": 4.0,

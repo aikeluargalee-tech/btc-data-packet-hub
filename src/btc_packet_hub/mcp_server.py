@@ -36,7 +36,16 @@ class PacketService:
         self.allow_dir = root
 
     def _load(self) -> tuple[dict[str, Any] | None, str | None]:
-        return read_json_file(self.packet_path)
+        from .keyhole import KEY
+        packet, error = read_json_file(self.packet_path)
+        if packet and KEY in packet.get("sections", {}).get("derivs", {}):
+            env = packet["sections"]["derivs"][KEY]
+            status = current(packet)["metrics"][KEY]["status"]
+            if status != "OK":
+                env.pop("reference_usd", None)
+                env.update(value=None, build_status=env["status"], status=status,
+                           reason=env.get("reason") or "read_time_" + status.lower())
+        return packet, error
 
     def _iter_metrics(self, packet: dict[str, Any]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -176,7 +185,7 @@ class PacketService:
                     "key": k,
                     "current": clocks[k],
                     "status": clocks[k]["status"],
-                    "build_status": env.get("status"),
+                    "build_status": env.get("build_status", env.get("status")),
                     "unit": env.get("unit"),
                     "epistemic_class": env.get("epistemic_class"),
                     "source": env.get("source"),

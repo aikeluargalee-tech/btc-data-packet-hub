@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
+from . import keyhole
 from btc_packet_hub.collectors import derivs, network, news, onchain_macro, spot
 from btc_packet_hub.crosscheck import build_cross_checks
 from btc_packet_hub.envelope import check_bounds, count_statuses, make_metric
@@ -135,7 +136,9 @@ def compute_content_hash(sections: dict[str, Any], spokes: dict[str, Any]) -> st
             }
         elif isinstance(body, dict):
             stripped_sections[sec_name] = {
-                k: {ek: ev for ek, ev in env.items() if ek not in strip_keys}
+                k: {ek: ev for ek, ev in env.items() if ek not in (
+                    ("age_h", "received_utc", "received_sgt", "snapshot_state")
+                    if k == keyhole.KEY else strip_keys)}
                 for k, env in sorted(body.items())
             }
     spoke_meta = {
@@ -165,6 +168,7 @@ def load_prior_meta(existing_path: Path | None) -> tuple[int, str | None, float 
 
 def build_master_packet(
     *,
+    model_reader=None,
     binance_raw: dict[str, Any] | None = None,
     spot_venues_raw: dict[str, Any] | None = None,
     okx_raw: dict[str, Any] | None = None,
@@ -211,6 +215,8 @@ def build_master_packet(
         missing_reason=HEATMAP_REASON,
         notes=["Conditional exposure unavailable. No provider observation, reference price, "
                "levels, totals, proximity or 24h/1W/1M history. No collection enabled."])
+    if model_reader is not None:
+        sections["derivs"][keyhole.KEY] = model_reader()
     sections["onchain"].update(s_ocm["onchain"])
     sections["flows"].update(s_ocm["flows"])
     sections["macro"].update(s_ocm["macro"])
@@ -254,6 +260,8 @@ def build_master_packet(
             if env["status"] in ("MISSING", "CONFLICT"):
                 if (env["status"] == "MISSING" and env.get("reason") == "complete_empty_legacy_fractal"
                         and mkey in {"structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd"}):
+                    continue
+                if sec_name == "derivs" and mkey == keyhole.KEY and env["source"] == keyhole.SOURCE:
                     continue
                 if sec_name == "derivs" and disabled_heatmap(mkey, env):
                     continue
@@ -341,7 +349,14 @@ def fetch_and_build(
             config=cfg,
         )
     else:
+        prior = None
+        if existing_out_path and existing_out_path.is_file():
+            try:
+                prior = json.loads(existing_out_path.read_text())["sections"]["derivs"].get(keyhole.KEY)
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
+                pass
         pkt = build_master_packet(
+            model_reader=lambda: keyhole.collect(prior),
             now_ts=now_ts,
             pack_no=pack_no if pack_no is not None else (prev_no + 1 if prev_no >= 1 else 1),
             prev_content_hash=prev_hash,

@@ -17,7 +17,7 @@ def current(packet, now=None):
         if status == "OK":
             if end is None:
                 status = "MISSING"
-            elif observed > now + config["future_skew_s"]:
+            elif observed > now + (0 if row.get("cadence") == "ck_model" else config["future_skew_s"]):
                 status = "CONFLICT"
             elif now > end:
                 status = "STALE"
