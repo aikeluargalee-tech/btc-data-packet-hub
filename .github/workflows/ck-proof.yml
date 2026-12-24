@@ -1,0 +1,29 @@
+name: Isolated CryptoKeyhole rollover
+on:
+  push:
+    branches: [review/ck-proof-cb14452]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify two distinct fresh observations
+        run: |
+          PYTHONPATH=src python3 -u - <<'PY'
+          import time
+          from btc_packet_hub.keyhole import collect
+          prev = None
+          for i in range(2):
+              if i:
+                  time.sleep(380)
+              result = collect(prev)
+              print({k:v for k,v in result.items() if k != "value"}, len(result["value"] or []))
+              if result["status"] != "OK" or (i and result["snapshot_state"] != "advanced"):
+                  raise SystemExit("No verified rollover")
+              prev = result
+          PY
