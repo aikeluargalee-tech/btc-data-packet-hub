@@ -32,7 +32,13 @@ def test_fail_closed():
                  html(near=[S,L,S]), html(near=[L,dict(S,s="L")]), html(near=[L,dict(S,u=-1)]),
                  html(near=[L,dict(S,p=70000)]), html(far=[dict(S,u=42)]), html(coin="ETH")]:
         e = sample(page=page)
-        assert e["status"] == "CONFLICT" and e["value"] is None
+        assert e["status"] == "CONFLICT" and e["value"] is None and e["reason"] == "invalid_model"
+        assert e.get("reason_detail")
+    assert sample(page=html(near=[S,L,S]))["reason_detail"] == "dup_price"
+    assert sample(page=html(near=[L,dict(S,s="L")]))["reason_detail"] == "side_mismatch"
+    assert sample(page=html(near=[L,dict(S,u=-1)]))["reason_detail"] == "bad_usd"
+    assert sample(page=html(near=[L,dict(S,p=70000)]))["reason_detail"] == "pct_out_of_range"
+    assert sample(page=html(price=True))["reason_detail"] == "bad_reference"
     assert sample(-1)["status"] == "CONFLICT"
     assert sample(901)["status"] == "STALE" and sample(901)["value"] is None
     assert sample(900)["status"] == "OK"

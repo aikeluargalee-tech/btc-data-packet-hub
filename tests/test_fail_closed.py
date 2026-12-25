@@ -12,8 +12,12 @@ def test_offline_okx_does_not_poison_binance_or_deribit(primary_bundle: dict) ->
     primary_bundle["binance_spot"] = make_raw()
     primary_bundle["okx_market"] = {}
     pkt = _build(primary_bundle)
-    assert pkt["spokes"]["binance_spot"]["status"] == "OK"
-    assert pkt["spokes"]["deribit_options"]["status"] == "OK"
+    assert pkt["spokes"]["binance_spot"]["collection_status"] == "OK"
+    assert pkt["spokes"]["binance_spot"]["status"] == "DEGRADED"
+    assert pkt["spokes"]["binance_spot"]["completeness_status"] == "INCOMPLETE"
+    assert any(r.startswith("required_metric_gaps:") for r in pkt["spokes"]["binance_spot"]["reasons"])
+    assert pkt["spokes"]["deribit_options"]["collection_status"] == "OK"
+    assert pkt["spokes"]["deribit_options"]["status"] != "OFFLINE"
     assert pkt["spokes"]["okx_market"]["status"] == "OFFLINE"
     assert pkt["sections"]["derivs"]["derivs.okx.oi_usd"]["value"] is None
     assert pkt["sections"]["derivs"]["derivs.okx.oi_usd"]["status"] == "MISSING"

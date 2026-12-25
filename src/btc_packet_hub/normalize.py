@@ -246,6 +246,7 @@ def build_master_packet(
     cross_checks = build_cross_checks(sections, cfg)
 
     gaps: list[str] = []
+    required_gap_spokes: dict[str, int] = {}
     for sid, sp in spokes.items():
         if sp["status"] != "OK":
             gaps.append(f"{sid}:{sp['status']}")
@@ -257,6 +258,7 @@ def build_master_packet(
             sid = env["source"].split(":")[0]
             if env["status"] == "STALE" and spokes.get(sid, {}).get("required"):
                 gaps.append(f"{mkey}:STALE")
+                required_gap_spokes[sid] = required_gap_spokes.get(sid, 0) + 1
             if env["status"] in ("MISSING", "CONFLICT"):
                 if (env["status"] == "MISSING" and env.get("reason") == "complete_empty_legacy_fractal"
                         and mkey in {"structure.binance.d1_fractal_upper_usd", "structure.binance.d1_fractal_lower_usd"}):
@@ -266,6 +268,19 @@ def build_master_packet(
                 if sec_name == "derivs" and disabled_heatmap(mkey, env):
                     continue
                 gaps.append(f"{mkey}:{env['status']}")
+                if spokes.get(sid, {}).get("required"):
+                    required_gap_spokes[sid] = required_gap_spokes.get(sid, 0) + 1
+    for sid, sp in spokes.items():
+        sp["collection_status"] = sp["status"]
+        n_req_gaps = required_gap_spokes.get(sid, 0)
+        if sp["status"] == "OK" and n_req_gaps > 0:
+            sp["status"] = "DEGRADED"
+            sp["completeness_status"] = "INCOMPLETE"
+            reasons = list(sp.get("reasons") or [])
+            reasons.append(f"required_metric_gaps:{n_req_gaps}")
+            sp["reasons"] = reasons
+        else:
+            sp["completeness_status"] = "COMPLETE" if sp["status"] == "OK" else "INCOMPLETE"
     for xc in cross_checks:
         if xc["status"] == "CONFLICT":
             gaps.append(f"crosscheck:{xc['id']}:CONFLICT")

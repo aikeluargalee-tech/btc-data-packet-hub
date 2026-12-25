@@ -58,7 +58,7 @@ def collect_okx_market(
 
     endpoints = {
         "spot_ticker": "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
-        "spot_books": "https://www.okx.com/api/v5/market/books?instId=BTC-USDT&sz=400",
+        "spot_books": "https://www.okx.com/api/v5/market/books-full?instId=BTC-USDT&sz=5000",
         "swap_ticker": "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT-SWAP",
         "oi": "https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP",
         "oi_4h": "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=4H&limit=30",

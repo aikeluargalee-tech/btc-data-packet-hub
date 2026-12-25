@@ -48,35 +48,48 @@ def fetch():
 
 def unique(pairs):
     if len(dict(pairs)) != len(pairs):
-        raise ValueError("duplicate")
+        raise ValueError("dup_key")
     return dict(pairs)
 
 
 def parse(html):
-    raw, = re.findall('class="lq-scene">(.*?)</script>', html, re.S)
-    j = json.loads(raw, object_pairs_hook=unique)
+    found_scene = re.findall('class="lq-scene">(.*?)</script>', html, re.S)
+    if len(found_scene) != 1:
+        raise ValueError("schema_mismatch")
+    j = json.loads(found_scene[0], object_pairs_hook=unique)
     t, ref = j["t"], j["price"]
-    stamp, = re.findall("<ct-updated>([^<]+)</ct-updated>", html)
-    if (j["coin"] != "BTC" or j["range"] != "24h" or type(t) != int or t % 300
-            or t <= 0 or j["from"] != t - 86400
-            or dt.datetime.strptime(stamp, "%d %b %Y, %H:%M UTC").replace(tzinfo=dt.timezone.utc).timestamp() != t
-            or not is_finite_number(ref) or not 0 < ref <= 1e8):
-        raise ValueError("header")
+    found_stamp = re.findall("<ct-updated>([^<]+)</ct-updated>", html)
+    if len(found_stamp) != 1:
+        raise ValueError("schema_mismatch")
+    stamp = found_stamp[0]
+    if j["coin"] != "BTC" or j["range"] != "24h" or type(t) != int or t % 300 or t <= 0 or j["from"] != t - 86400:
+        raise ValueError("schema_mismatch")
+    if dt.datetime.strptime(stamp, "%d %b %Y, %H:%M UTC").replace(tzinfo=dt.timezone.utc).timestamp() != t:
+        raise ValueError("timestamp_mismatch")
+    if not is_finite_number(ref) or not 0 < ref <= 1e8:
+        raise ValueError("bad_reference")
     if any(type(j[k]) != list for k in ("near", "far")):
-        raise ValueError("rows")
+        raise ValueError("schema_mismatch")
     rows = j["near"] + j["far"]
     if not 2 <= len(rows) <= 100:
-        raise ValueError("count")
+        raise ValueError("schema_mismatch")
     levels = []
     seen = set()
     for row in rows:
         p, u, side, d = (row[k] for k in ("p", "u", "s", "d"))
         if not all(is_finite_number(x) for x in (p, u, d)):
-            raise ValueError("number")
+            raise ValueError("schema_mismatch")
         pct = (p / ref - 1) * 100
-        if (p in seen or not 0 < u <= 1e14 or not 0 < abs(pct) <= 15.000000001
-                or side != ("S" if pct > 0 else "L") or d*pct <= 0 or abs(pct-d) > .011):
-            raise ValueError("level")
+        if p in seen:
+            raise ValueError("dup_price")
+        if not 0 < u <= 1e14:
+            raise ValueError("bad_usd")
+        if not 0 < abs(pct) <= 15.000000001:
+            raise ValueError("pct_out_of_range")
+        if side != ("S" if pct > 0 else "L"):
+            raise ValueError("side_mismatch")
+        if d * pct <= 0 or abs(pct - d) > .011:
+            raise ValueError("distance_mismatch")
         seen.add(p)
         levels.append(["short" if side == "S" else "long", p, u, round(pct, 6)])
     for side in ("S", "L"):
@@ -85,7 +98,7 @@ def parse(html):
         if (not is_finite_number(total) or not sum(r["u"] for r in group) <= total <= 1e14
                 or not isinstance(j["big"][side], list) or not j["big"][side]
                 or any(r not in group or r["u"] != max(x["u"] for x in group) for r in j["big"][side])):
-            raise ValueError("aggregate")
+            raise ValueError("aggregate_mismatch")
     for row in levels:
         peers = [x for x in levels if x[0] == row[0]]
         row.extend([abs(row[1]-ref) == min(abs(x[1]-ref) for x in peers),
@@ -148,5 +161,11 @@ def collect(previous=None, *, reader=fetch, clock=time.time):
         return dict(env, value=levels, reference_usd=ref, status="OK", reason=None, snapshot_state=state)
     except Exception as exc:
         if env.get("received_utc"):
-            return dict(env, status="CONFLICT", reason="invalid_model")
+            known = {
+                "dup_key", "dup_price", "bad_usd", "pct_out_of_range", "side_mismatch",
+                "distance_mismatch", "aggregate_mismatch", "bad_reference",
+                "timestamp_mismatch", "schema_mismatch",
+            }
+            detail = str(exc) if isinstance(exc, ValueError) and str(exc) in known else "schema_mismatch"
+            return dict(env, status="CONFLICT", reason="invalid_model", reason_detail=detail)
         return dict(env, reason="source_unavailable_" + str(getattr(exc, "code", type(exc).__name__)))

@@ -74,6 +74,8 @@
         "upstream_gaps": { "type": "array", "items": { "type": "string" } },
         "payload_sha256": { "type": ["string", "null"] },
         "metrics_counts": { "type": "object" },
+        "collection_status": { "enum": ["OK", "DEGRADED", "OFFLINE"] },
+        "completeness_status": { "enum": ["COMPLETE", "INCOMPLETE"] },
         "reasons": { "type": "array", "items": { "type": "string" } }
       }
     }

@@ -93,12 +93,15 @@ btc-master-data-packet-hub/
 
 ---
 
-## 4. Known Scope Boundaries & Suggested Enhancement Areas for Codex
+## 4. Known Scope Boundaries & Remediation Status (Updated 2026-12-25 UTC / SGT)
 
-1. **Phase 3 Historical Queries (`get_history`):** M1 currently stores point-in-time `data/master_packet_v1.json` snapshots (plus Git history of hourly commits). Adding an append-only archive or `get_history(metric, lookback)` without breaking pure-stdlib core or `master_packet_v1` compatibility is a natural next step.
-2. **Remote Packet Support in MCP (Optional):** `PacketService` currently loads a local `master_packet_v1.json` file (`--packet`). An optional opt-in cache/sync mode against `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json` (passing `validate_public_https_url`) could let local MCP clients consume GitHub-hosted builds without manual `git pull`.
-3. **Additional Collectors / Metrics:** Any new primary source must stay zero-API-key (or cleanly optional/fail-closed), keep its own non-blended namespace, define domain bounds in `normalize.py`, add unit tests in `tests/`, and preserve `test_zero_upstream_project_dependencies` and `test_full_packet_passes_zero_judgement_lint`.
-4. **Pages UI Enhancements (`index.html`):** Keep dual `UTC` and `SGT (UTC+8)` formatting pinned explicitly, preserve `Pack #` and `Copy data packet` / `Copy JSON` ergonomics, and keep zero external runtime JS dependencies if possible.
+- **Contract Scale:** Expanded to **339 indexed metrics** (spot-relative multi-timeframe S/R zones, 24H/7D/30D volume profiles, depth-coverage guards, optional `derivs.cryptokeyhole.btc_model`).
+- **OKX Full Depth (`derivs.py`):** Switched from `/api/v5/market/books?instId=BTC-USDT&sz=400` to `/api/v5/market/books-full?instId=BTC-USDT&sz=5000`, verified live at `32 OK / 0 missing / 0 conflict` across `±0.5%`, `±1%`, and `±2%`.
+- **Spoke Health Rollup (`normalize.py`, `master_packet_v1.schema.json`):** Added `collection_status` (`OK|DEGRADED|OFFLINE`) and `completeness_status` (`COMPLETE|INCOMPLETE`) on `spokes.<name>`. Required metric gaps now downgrade `spokes.<name>.status` to `DEGRADED`; explicitly optional metrics (`derivs.cryptokeyhole.btc_model`, disabled `derivs.hyperliquid.*`) remain exempt.
+- **CryptoKeyhole Diagnostics (`keyhole.py`):** Preserves backward-compatible `reason="invalid_model"` and adds machine-readable `reason_detail` (`dup_key`, `dup_price`, `bad_usd`, `pct_out_of_range`, `side_mismatch`, `distance_mismatch`, `aggregate_mismatch`, `bad_reference`, `timestamp_mismatch`, `schema_mismatch`). First live check identified `reason_detail="aggregate_mismatch"`. CryptoKeyhole remains an optional, best-effort, on-demand 15-minute expiry model.
+- **Scheduling (`.github/workflows/build.yml`):** GitHub Actions `cron: "41 * * * *"` is best-effort (observed 7/38 hourly slots triggered over 38h 20m; job runtime 51–71s). Use an external scheduler triggering `workflow_dispatch` with a fine-grained PAT scoped strictly to `actions: write` on this repo for reliable hourly cadence.
+- **Phase 3 Historical Queries (`get_history`):** Still future work beyond point-in-time `master_packet_v1.json` snapshots.
+- **Remote Packet Support in MCP (Optional):** `PacketService` reads a local `master_packet_v1.json` file; optional remote HTTPS cache/sync remains future work.
 
 ### Advanced S/R phase 1
 
