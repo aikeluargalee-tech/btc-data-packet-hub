@@ -179,6 +179,8 @@ def load_history_1m(path: Path | None) -> dict[str, Any]:
             for r in rows:
                 v = _valid_1m_row(r)
                 if v is not None:
+                    if key == "okx_btcusdt_swap_1m":
+                        v[8] = None  # normalize any legacy 0 trade counts from pre-F2 archives
                     cleaned.append(v)
         out[key] = cleaned
     eac_clean: list[dict[str, Any]] = []
