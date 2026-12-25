@@ -143,33 +143,61 @@ def collect_okx_market(
     put("derivs", "derivs.okx.oi_btc", round(oi_btc, 2) if oi_btc is not None else None, "BTC", "open-interest.oiCcy", "OBSERVED", oi_ts, "live_snapshot", swap_scope)
     put("derivs", "derivs.okx.oi_usd", round(oi_usd, 2) if oi_usd is not None else None, "USD", "derived:oiCcy*perp" if calculated else "open-interest.oiUsd", "DERIVED" if calculated else "OBSERVED", min(oi_ts,sw_ts) if calculated and oi_ts and sw_ts else oi_ts, "live_snapshot", swap_scope)
 
-    # Closed 4H OI deltas
+    # Closed 4H OI deltas (preserve USD when 4th column present)
+    oi_endpoints: dict[str, dict[str, Any]] = {}
     oi4_rows = (raw.get("oi_4h") or {}).get("data") if isinstance(raw.get("oi_4h"), dict) else []
-    table = {}
+    table: dict[int, tuple[float, float | None] | None] = {}
     end = int(now_ts)//14400*14400
     for r in oi4_rows or []:
         if isinstance(r, list) and len(r) >= 3:
             ms, v = num_or_none(r[0]), num_or_none(r[2])
-            if ms is not None and not ms%14400000 and ms/1000 < end:
+            u_v = num_or_none(r[3]) if len(r) >= 4 else None
+            if ms is not None and not ms%14400000 and ms/1000 < end and v is not None:
                 t = int(ms/1000)
-                table[t] = v if table.get(t,v)==v else None
-    oi4_closed = []
-    for t in range(end-14400,end-8*14400,-14400):
-        if table.get(t) is None:
+                pair4 = (v, u_v)
+                table[t] = pair4 if table.get(t, pair4) == pair4 else None
+    oi4_closed: list[tuple[int, float, float | None]] = []
+    for t in range(end-14400, end-8*14400, -14400):
+        slot_v = table.get(t)
+        if slot_v is None:
             break
-        oi4_closed.insert(0,(t,table[t]))
+        oi4_closed.insert(0, (t, slot_v[0], slot_v[1]))
     oi4_ts = end if oi4_closed else None
-    d4_btc = round(oi4_closed[-1][1] - oi4_closed[-2][1], 2) if len(oi4_closed) >= 2 else None
-    d4_pct = round((d4_btc / oi4_closed[-2][1]) * 100.0, 3) if (d4_btc is not None and oi4_closed[-2][1] > 0) else None
-    d24_btc = round(oi4_closed[-1][1] - oi4_closed[-7][1], 2) if len(oi4_closed) >= 7 else None
-    d24_pct = round((d24_btc / oi4_closed[-7][1]) * 100.0, 3) if (d24_btc is not None and oi4_closed[-7][1] > 0) else None
+    d4_btc = round(oi4_closed[-1][1] - oi4_closed[-2][1], 3) if len(oi4_closed) >= 2 else None
+    d4_usd = round(oi4_closed[-1][2] - oi4_closed[-2][2], 2) if (len(oi4_closed) >= 2 and oi4_closed[-1][2] is not None and oi4_closed[-2][2] is not None) else None
+    d4_pct = round(((oi4_closed[-1][1] - oi4_closed[-2][1]) / oi4_closed[-2][1]) * 100.0, 3) if (len(oi4_closed) >= 2 and oi4_closed[-2][1] > 0) else None
+    d24_btc = round(oi4_closed[-1][1] - oi4_closed[-7][1], 3) if len(oi4_closed) >= 7 else None
+    d24_usd = round(oi4_closed[-1][2] - oi4_closed[-7][2], 2) if (len(oi4_closed) >= 7 and oi4_closed[-1][2] is not None and oi4_closed[-7][2] is not None) else None
+    d24_pct = round(((oi4_closed[-1][1] - oi4_closed[-7][1]) / oi4_closed[-7][1]) * 100.0, 3) if (len(oi4_closed) >= 7 and oi4_closed[-7][1] > 0) else None
+    if len(oi4_closed) >= 2:
+        oi_endpoints["4h"] = {
+            "start_ts": oi4_closed[-2][0] + 14400,
+            "end_ts": oi4_closed[-1][0] + 14400,
+            "oi_start_btc": round(oi4_closed[-2][1], 3),
+            "oi_end_btc": round(oi4_closed[-1][1], 3),
+            "oi_delta_btc": d4_btc,
+            "oi_delta_usd": d4_usd,
+            "oi_delta_pct": d4_pct,
+            "oi_source": "okx:open-interest-history(4H)",
+        }
+    if len(oi4_closed) >= 7:
+        oi_endpoints["24h"] = {
+            "start_ts": oi4_closed[-7][0] + 14400,
+            "end_ts": oi4_closed[-1][0] + 14400,
+            "oi_start_btc": round(oi4_closed[-7][1], 3),
+            "oi_end_btc": round(oi4_closed[-1][1], 3),
+            "oi_delta_btc": d24_btc,
+            "oi_delta_usd": d24_usd,
+            "oi_delta_pct": d24_pct,
+            "oi_source": "okx:open-interest-history(4H)",
+        }
     put("derivs", "derivs.okx.oi_4h_delta_btc", d4_btc, "BTC", "derived:oi_history(4h).delta_1", "DERIVED", oi4_ts, "closed_4h", swap_scope)
     put("derivs", "derivs.okx.oi_4h_delta_pct", d4_pct, "pct", "derived:oi_history(4h).delta_1_pct", "DERIVED", oi4_ts, "closed_4h", swap_scope)
     put("derivs", "derivs.okx.oi_24h_delta_btc", d24_btc, "BTC", "derived:oi_history(4h).delta_6", "DERIVED", oi4_ts, "closed_4h", swap_scope)
     put("derivs", "derivs.okx.oi_24h_delta_pct", d24_pct, "pct", "derived:oi_history(4h).delta_6_pct", "DERIVED", oi4_ts, "closed_4h", swap_scope)
 
     # F4: Closed 5m (for exact 15m delta) and 1H OI deltas (no interpolation!)
-    def _closed_oi_pair(raw_obj: Any, bar_sec: int, span_steps: int) -> tuple[float | None, float | None, float | None, int | None]:
+    def _closed_oi_detail(raw_obj: Any, bar_sec: int, span_steps: int, src_label: str) -> dict[str, Any] | None:
         rows_i = (raw_obj or {}).get("data") if isinstance(raw_obj, dict) else []
         tbl: dict[int, tuple[float, float] | None] = {}
         end_i = int(now_ts) // bar_sec * bar_sec
@@ -180,25 +208,42 @@ def collect_okx_market(
                     t_i = int(ms_i / 1000)
                     pair = (b_v, u_v)
                     tbl[t_i] = pair if tbl.get(t_i, pair) == pair else None
-        cur_p = tbl.get(end_i - bar_sec)
-        prv_p = tbl.get(end_i - (span_steps + 1) * bar_sec)
+        cur_t = end_i - bar_sec
+        prv_t = end_i - (span_steps + 1) * bar_sec
+        cur_p = tbl.get(cur_t)
+        prv_p = tbl.get(prv_t)
         if cur_p is None or prv_p is None:
-            return None, None, None, None
+            return None
         db = round(cur_p[0] - prv_p[0], 3)
         du = round(cur_p[1] - prv_p[1], 2)
-        dp = round((db / prv_p[0]) * 100.0, 3) if prv_p[0] > 0 else None
-        return db, du, dp, end_i
+        dp = round(((cur_p[0] - prv_p[0]) / prv_p[0]) * 100.0, 3) if prv_p[0] > 0 else None
+        return {
+            "start_ts": prv_t + bar_sec,
+            "end_ts": end_i,
+            "oi_start_btc": round(prv_p[0], 3),
+            "oi_end_btc": round(cur_p[0], 3),
+            "oi_delta_btc": db,
+            "oi_delta_usd": du,
+            "oi_delta_pct": dp,
+            "oi_source": src_label,
+        }
 
     if raw.get("oi_5m") is not None:
-        d15_b, d15_u, d15_p, oi5_ts = _closed_oi_pair(raw.get("oi_5m"), 300, 3)
-        put("derivs", "derivs.okx.oi_15m_delta_btc", d15_b, "BTC", "derived:oi_history(5m).delta_3", "DERIVED", oi5_ts, "closed_15m", swap_scope)
-        put("derivs", "derivs.okx.oi_15m_delta_usd", d15_u, "USD", "derived:oi_history(5m).delta_3_usd", "DERIVED", oi5_ts, "closed_15m", swap_scope)
-        put("derivs", "derivs.okx.oi_15m_delta_pct", d15_p, "pct", "derived:oi_history(5m).delta_3_pct", "DERIVED", oi5_ts, "closed_15m", swap_scope)
+        det15 = _closed_oi_detail(raw.get("oi_5m"), 300, 3, "okx:open-interest-history(5m)")
+        if det15 is not None:
+            oi_endpoints["15m"] = det15
+        put("derivs", "derivs.okx.oi_15m_delta_btc", det15["oi_delta_btc"] if det15 else None, "BTC", "derived:oi_history(5m).delta_3", "DERIVED", det15["end_ts"] if det15 else None, "closed_15m", swap_scope)
+        put("derivs", "derivs.okx.oi_15m_delta_usd", det15["oi_delta_usd"] if det15 else None, "USD", "derived:oi_history(5m).delta_3_usd", "DERIVED", det15["end_ts"] if det15 else None, "closed_15m", swap_scope)
+        put("derivs", "derivs.okx.oi_15m_delta_pct", det15["oi_delta_pct"] if det15 else None, "pct", "derived:oi_history(5m).delta_3_pct", "DERIVED", det15["end_ts"] if det15 else None, "closed_15m", swap_scope)
     if raw.get("oi_1h") is not None:
-        d1h_b, d1h_u, d1h_p, oi1h_ts = _closed_oi_pair(raw.get("oi_1h"), 3600, 1)
-        put("derivs", "derivs.okx.oi_1h_delta_btc", d1h_b, "BTC", "derived:oi_history(1h).delta_1", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
-        put("derivs", "derivs.okx.oi_1h_delta_usd", d1h_u, "USD", "derived:oi_history(1h).delta_1_usd", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
-        put("derivs", "derivs.okx.oi_1h_delta_pct", d1h_p, "pct", "derived:oi_history(1h).delta_1_pct", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
+        det1h = _closed_oi_detail(raw.get("oi_1h"), 3600, 1, "okx:open-interest-history(1H)")
+        if det1h is not None:
+            oi_endpoints["1h"] = det1h
+        put("derivs", "derivs.okx.oi_1h_delta_btc", det1h["oi_delta_btc"] if det1h else None, "BTC", "derived:oi_history(1h).delta_1", "DERIVED", det1h["end_ts"] if det1h else None, "closed_1h", swap_scope)
+        put("derivs", "derivs.okx.oi_1h_delta_usd", det1h["oi_delta_usd"] if det1h else None, "USD", "derived:oi_history(1h).delta_1_usd", "DERIVED", det1h["end_ts"] if det1h else None, "closed_1h", swap_scope)
+        put("derivs", "derivs.okx.oi_1h_delta_pct", det1h["oi_delta_pct"] if det1h else None, "pct", "derived:oi_history(1h).delta_1_pct", "DERIVED", det1h["end_ts"] if det1h else None, "closed_1h", swap_scope)
+    if okx_ctx is not None:
+        okx_ctx["oi_endpoints"] = oi_endpoints
 
     # Funding + 100-settlement (~33d) percentile
     fr_list = (raw.get("funding") or {}).get("data") if isinstance(raw.get("funding"), dict) else []
@@ -278,12 +323,12 @@ def collect_okx_market(
         o15m, _ = intraday.aggregate_1m_bars(merged_okx_1m, 15, now_ts)
         sum_rows = []
         for tag, o_rows, step_s in (("1m", merged_okx_1m, 60), ("3m", o3m, 180), ("5m", o5m, 300), ("15m", o15m, 900)):
-            sr = intraday.latest_bar_row(o_rows, step_s, has_taker=False)
+            sr = intraday.latest_bar_row(o_rows, step_s, has_taker=False, has_trades=False)
             if sr is not None:
                 sum_rows.append([tag, *sr])
         if sum_rows:
             put("derivs", "derivs.okx.swap_intraday_summary", sum_rows, "rows", "derived:candles(BTC-USDT-SWAP,1m).summary", "DERIVED", o1_ts or now_ts, "closed_1m", swap_scope,
-                notes=["tf, open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct"])
+                notes=["tf, open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct, prev_close, open_to_close_pct; trades=null (OKX public candles omits trade counts); return_basis=prev_close_to_close"])
 
     ls_rows = (raw.get("ls_ratio") or {}).get("data") if isinstance(raw.get("ls_ratio"), dict) else []
     ls_top = ls_rows[0] if isinstance(ls_rows, list) and ls_rows else None

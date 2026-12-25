@@ -198,9 +198,17 @@ def build_master_packet(
 
     prior_bin_1m = (prior_history_1m or {}).get("binance_btcusdt_spot_1m") or None
     prior_okx_1m = (prior_history_1m or {}).get("okx_btcusdt_swap_1m") or None
+    prior_eac = (prior_history_1m or {}).get("eac_events") or None
     okx_ctx: dict[str, Any] = {}
 
-    h_bin, s_bin, bin_ctx = isolated(spot.collect_binance_spot, ts, cfg, raw_override=binance_raw, prior_bin_1m=prior_bin_1m)
+    h_bin, s_bin, bin_ctx = isolated(
+        spot.collect_binance_spot,
+        ts,
+        cfg,
+        raw_override=binance_raw,
+        prior_bin_1m=prior_bin_1m,
+        prior_eac_events=prior_eac,
+    )
     h_venues, b_venues = isolated(spot.collect_spot_venues, ts, cfg, bin_ctx, raw_override=spot_venues_raw)
     h_okx, s_okx = isolated(derivs.collect_okx_market, ts, cfg, raw_override=okx_raw, prior_okx_1m=prior_okx_1m, okx_ctx=okx_ctx)
     h_der, b_der = isolated(derivs.collect_deribit_options, ts, cfg, bin_ctx, raw_override=deribit_raw)
@@ -224,26 +232,55 @@ def build_master_packet(
     if model_reader is not None:
         sections["derivs"][keyhole.KEY] = model_reader()
 
-    # Wave 2: Matched 15m/1h/4h/24h positioning summary (only when OKX 5m/1H OI delta exists)
+    # Wave 2: Matched 15m/1h/4h/24h positioning summary (full OI endpoints, deterministic closed-bar ts)
     if "derivs.okx.oi_15m_delta_btc" in sections["derivs"]:
         def _val(sec: str, key: str) -> Any:
             return (sections.get(sec, {}).get(key) or {}).get("value")
 
+        oi_eps = okx_ctx.get("oi_endpoints") or {}
         b15 = _val("spot_flow", "spot_flow.binance.intraday_15m_bar")
         b1h_rows = bin_ctx.get("bars_1h") or []
-        def _ret_h(n_bars: int) -> float | None:
+
+        def _ret_h(n_bars: int) -> tuple[int | None, int | None, float | None]:
             if len(b1h_rows) < n_bars:
-                return None
+                return None, None, None
             w = b1h_rows[-n_bars:]
-            return round((w[-1].close / w[0].open - 1.0) * 100.0, 4) if w[0].open > 0 else None
+            basis_px = b1h_rows[-n_bars - 1].close if len(b1h_rows) >= n_bars + 1 else w[0].open
+            ret = round((w[-1].close / basis_px - 1.0) * 100.0, 4) if basis_px > 0 else None
+            return int(w[0].open_ts), int(w[-1].close_ts) + 1, ret
+
+        b15_s = int(b15[0]) if isinstance(b15, list) and len(b15) > 1 else None
+        b15_e = int(b15[1]) if isinstance(b15, list) and len(b15) > 1 else None
+        b15_r = b15[12] if isinstance(b15, list) and len(b15) > 12 else None
+        h1_s, h1_e, h1_r = _ret_h(1)
+        h4_s, h4_e, h4_r = _ret_h(4)
+        h24_s, h24_e, h24_r = _ret_h(24)
+
+        def _mrow(win: str, ps: int | None, pe: int | None, pr: float | None, scvd_k: str, pcvd_k: str, ob_k: str, op_k: str) -> list[Any]:
+            ep = oi_eps.get(win) or {}
+            return [
+                win,
+                pr,
+                ep.get("oi_delta_btc", _val("derivs", ob_k)),
+                ep.get("oi_delta_usd"),
+                ep.get("oi_delta_pct", _val("derivs", op_k)),
+                _val("spot_flow", scvd_k),
+                _val("derivs", pcvd_k),
+                ps,
+                pe,
+                ep.get("oi_start_btc"),
+                ep.get("oi_end_btc"),
+                ep.get("oi_source"),
+            ]
 
         matched_rows = [
-            ["15m", b15[12] if isinstance(b15, list) and len(b15) > 12 else None, _val("derivs", "derivs.okx.oi_15m_delta_btc"), _val("derivs", "derivs.okx.oi_15m_delta_usd"), _val("derivs", "derivs.okx.oi_15m_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_15m_btc"), _val("derivs", "derivs.okx.perp_cvd_15m_btc")],
-            ["1h", _ret_h(1), _val("derivs", "derivs.okx.oi_1h_delta_btc"), _val("derivs", "derivs.okx.oi_1h_delta_usd"), _val("derivs", "derivs.okx.oi_1h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_1h_1hbars_btc"), _val("derivs", "derivs.okx.perp_cvd_1h_1hbars_btc")],
-            ["4h", _ret_h(4), _val("derivs", "derivs.okx.oi_4h_delta_btc"), None, _val("derivs", "derivs.okx.oi_4h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_4h_btc"), _val("derivs", "derivs.okx.perp_cvd_4h_btc")],
-            ["24h", _ret_h(24), _val("derivs", "derivs.okx.oi_24h_delta_btc"), None, _val("derivs", "derivs.okx.oi_24h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_24h_btc"), _val("derivs", "derivs.okx.perp_cvd_24h_btc")],
+            _mrow("15m", b15_s, b15_e, b15_r, "spot_flow.binance.spot_cvd_15m_btc", "derivs.okx.perp_cvd_15m_btc", "derivs.okx.oi_15m_delta_btc", "derivs.okx.oi_15m_delta_pct"),
+            _mrow("1h", h1_s, h1_e, h1_r, "spot_flow.binance.spot_cvd_1h_1hbars_btc", "derivs.okx.perp_cvd_1h_1hbars_btc", "derivs.okx.oi_1h_delta_btc", "derivs.okx.oi_1h_delta_pct"),
+            _mrow("4h", h4_s, h4_e, h4_r, "spot_flow.binance.spot_cvd_4h_btc", "derivs.okx.perp_cvd_4h_btc", "derivs.okx.oi_4h_delta_btc", "derivs.okx.oi_4h_delta_pct"),
+            _mrow("24h", h24_s, h24_e, h24_r, "spot_flow.binance.spot_cvd_24h_btc", "derivs.okx.perp_cvd_24h_btc", "derivs.okx.oi_24h_delta_btc", "derivs.okx.oi_24h_delta_pct"),
         ]
-        m_as_of = ts
+        closed_ends = [x for x in (b15_e, h1_e, h4_e, h24_e) if x is not None]
+        m_as_of = float(max(closed_ends)) if closed_ends else ts
         sections["derivs"]["derivs.matched_positioning_summary"] = make_metric(
             value=matched_rows,
             unit="rows",
@@ -255,14 +292,15 @@ def build_master_packet(
             future_skew_s=float(cfg.get("future_skew_s", 600.0)),
             scope="binance_spot_vs_okx_swap",
             cadence="closed_1h",
-            notes=["window, px_chg_pct, oi_delta_btc, oi_delta_usd, oi_delta_pct, spot_cvd_btc, perp_cvd_btc"],
+            notes=["window, px_chg_pct (prev_close_to_close), oi_delta_btc, oi_delta_usd, oi_delta_pct, spot_cvd_btc, perp_cvd_btc, px_start_ts, px_end_ts, oi_start_btc, oi_end_btc, oi_source"],
         )
 
     if history_1m_out is not None:
         bin_1m_out = bin_ctx.get("bars_1m_bin") or []
         okx_1m_out = okx_ctx.get("bars_1m_okx") or []
-        if bin_1m_out or okx_1m_out:
-            history_1m_out.update(intraday.build_history_1m_payload(bin_1m_out, okx_1m_out, ts))
+        eac_out = bin_ctx.get("eac_events") or []
+        if bin_1m_out or okx_1m_out or eac_out:
+            history_1m_out.update(intraday.build_history_1m_payload(bin_1m_out, okx_1m_out, ts, eac_events=eac_out))
     sections["onchain"].update(s_ocm["onchain"])
     sections["flows"].update(s_ocm["flows"])
     sections["macro"].update(s_ocm["macro"])
@@ -344,13 +382,72 @@ def build_master_packet(
     upstream_unchanged = bool(prev_content_hash and prev_content_hash == content_hash)
     last_change_ts = prev_last_data_change_ts if (upstream_unchanged and prev_last_data_change_ts is not None) else ts
 
+    # D1: operating_state + feature_coverage
+    eac_env_val = (sections["spot_flow"].get("spot_flow.binance.eac_summary") or {}).get("value")
+    ccam_env_val = (sections["spot_flow"].get("spot_flow.binance.ccam_summary") or {}).get("value")
+    peg_env_val = (sections["spot_flow"].get("spot_flow.stable_peg.usdt_status") or {}).get("value")
+    obs_only = isinstance(eac_env_val, list) and len(eac_env_val) >= 2 and bool(eac_env_val[1])
+    operating_state = "OBSERVATORY_ONLY" if obs_only else "NORMAL"
+    ccam_cov = {str(r[0]): str(r[1]) for r in ccam_env_val if isinstance(r, list) and len(r) >= 2} if isinstance(ccam_env_val, list) else {}
+    eac_cov = (
+        {"status": str(eac_env_val[0]), "observatory_only": bool(eac_env_val[1]), "active_events": len(eac_env_val[3]) if len(eac_env_val) >= 4 and isinstance(eac_env_val[3], list) else 0}
+        if isinstance(eac_env_val, list) and len(eac_env_val) >= 2
+        else {"status": "UNAVAILABLE", "observatory_only": False, "active_events": 0}
+    )
+    feature_coverage = {
+        "intraday_1m": {
+            "binance_bars": len(bin_ctx.get("bars_1m_bin") or []),
+            "okx_bars": len(okx_ctx.get("bars_1m_okx") or []),
+            "companion_file": "history_1m.json",
+        },
+        "ccam": ccam_cov,
+        "eac": eac_cov,
+        "usdt_peg": str(peg_env_val) if peg_env_val is not None else "UNAVAILABLE",
+        "news_rss": {
+            "count": len(news_sec.get("recent_items") or []),
+            "status": h_news["status"],
+        },
+    }
+
+    # D2: true oldest/newest observation timestamps across ALL sections (clamped <= ts)
+    obs_oldest: tuple[float, str] | None = None
+    obs_newest: tuple[float, str] | None = None
+    for sec_name, body in sections.items():
+        m_map = body.get("metrics") if (sec_name == "news" and isinstance(body, dict)) else body
+        if not isinstance(m_map, dict):
+            continue
+        for mkey, env in m_map.items():
+            if not isinstance(env, dict):
+                continue
+            as_of_s = env.get("as_of_utc")
+            if not as_of_s:
+                continue
+            o_ts = parse_iso_utc(as_of_s)
+            if o_ts is None or o_ts > ts:
+                continue
+            if obs_oldest is None or o_ts < obs_oldest[0]:
+                obs_oldest = (o_ts, mkey)
+            if obs_newest is None or o_ts > obs_newest[0]:
+                obs_newest = (o_ts, mkey)
+    observation_time_range = {
+        "oldest_obs_utc": to_iso_utc(obs_oldest[0]) if obs_oldest else None,
+        "oldest_obs_sgt": to_iso_sgt(obs_oldest[0]) if obs_oldest else None,
+        "oldest_obs_metric": obs_oldest[1] if obs_oldest else None,
+        "newest_obs_utc": to_iso_utc(obs_newest[0]) if obs_newest else None,
+        "newest_obs_sgt": to_iso_sgt(obs_newest[0]) if obs_newest else None,
+        "newest_obs_metric": obs_newest[1] if obs_newest else None,
+    }
+
     flags = [
         "standalone_zero_upstream_projects: direct primary public endpoints only, zero API keys",
         "strict_non_blending: venues and providers kept separate; drift checked on aligned scopes only",
         "fail_closed: missing values remain null (MISSING); domain bound violations become CONFLICT",
         "timezone_policy: UTC and SGT (UTC+08:00) only",
         "neutral_telemetry: pure factual metrics with zero judgement labels",
+        f"operating_state: {operating_state}",
     ]
+    if ccam_cov:
+        flags.append("ccam_coverage: " + " ".join(f"{k}={v}" for k, v in ccam_cov.items()))
 
     return {
         "schema_name": PACKET_NAME,
@@ -365,6 +462,9 @@ def build_master_packet(
         "generated_at_sgt": to_iso_sgt(ts),
         "generated_display": to_display_dual(ts),
         "hub_status": hub_status,
+        "operating_state": operating_state,
+        "feature_coverage": feature_coverage,
+        "observation_time_range": observation_time_range,
         "complete": complete,
         "gaps": gaps,
         "non_blending_policy": "STRICT_SEPARATE_VENDORS",

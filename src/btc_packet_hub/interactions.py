@@ -86,6 +86,8 @@ class Episode:
                 self.penetration = max(self.penetration or 0, depth)
                 if depth and closed == self.approach:
                     flags.append("wick_return")
+            if opened and closed and opened != closed:
+                flags.append("body_cross")
         if not before and hit and not self.touching:
             flags.append("unknown_side")
         if hit and closed and closed == self.approach and not self.rejected and not gap:

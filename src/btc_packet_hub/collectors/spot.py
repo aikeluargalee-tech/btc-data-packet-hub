@@ -41,6 +41,7 @@ def collect_binance_spot(
     *,
     raw_override: dict[str, Any] | None = None,
     prior_bin_1m: list[list[Any]] | None = None,
+    prior_eac_events: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, dict[str, Any]]], dict[str, Any]]:
     src_cfg = cfg["sources"]["binance_spot"]
     max_age_h = float(cfg["spoke_max_age_h"]["binance_spot"])
@@ -283,6 +284,27 @@ def collect_binance_spot(
             conflict_reason="invalid_or_conflicting_slot" if bad else None,
             missing_reason="incomplete_cvd_window", notes=[f"UTC [{end-count*step},{end}) {len(rows)}/{count}"])
 
+    # D4: exact 24x1H closed-bar interval delta (deterministic, prev_close_to_close)
+    h1_contig = contiguous(bars_1h, 3600, hour)
+    if len(h1_contig) >= 25:
+        w24 = h1_contig[-24:]
+        prev24_c = h1_contig[-25].close
+        ret24 = round((w24[-1].close / prev24_c - 1.0) * 100.0, 4) if prev24_c > 0 else None
+        cvd24 = spot_cvd_btc(w24, 24)
+        bad24 = any(hour - 24 * 3600 <= t < hour for t in invalid_h)
+        put(
+            "spot_flow",
+            "spot_flow.binance.interval_delta_24h",
+            [int(w24[0].open_ts), hour, 24, True, ret24, cvd24] if not bad24 else None,
+            "rows",
+            "derived:BTCUSDT.klines(1h).interval_delta_24h",
+            "DERIVED",
+            hour,
+            "closed_1h",
+            conflict_reason="invalid_or_conflicting_slot" if bad24 else None,
+            notes=["start_ts, end_ts, bars_count, exact_24h_match, return_pct (prev_close_to_close), spot_cvd_btc"],
+        )
+
     d1_net_taker = round(2.0 * d1_last.taker_buy_base - d1_last.volume, 2) if d1_last else None
     d1_tbr = round((d1_last.taker_buy_base / d1_last.volume) * 100.0, 2) if (d1_last and d1_last.volume > 0) else None
     put("spot_flow", "spot_flow.binance.last_1d_net_taker_btc", d1_net_taker, "BTC", "derived:klines(1d).net_taker", "DERIVED", d1_ts, "closed_1d")
@@ -305,26 +327,49 @@ def collect_binance_spot(
 
     # Wave 2: Closed 1m -> 3m/5m/15m intraday engine, crash evidence, CCAM (6/24/144m), EAC (60m)
     merged_bin_1m: list[list[Any]] = []
-    if raw.get("k1m") is not None or prior_bin_1m:
+    merged_eac_events: list[dict[str, Any]] = []
+    if raw.get("k1m") is not None or prior_bin_1m or prior_eac_events:
         fresh_1m = intraday.parse_binance_1m(raw.get("k1m"), now_ts)
         merged_bin_1m = intraday.merge_1m_rows(prior_bin_1m, fresh_1m, now_ts, keep_hours=48)
+
+        # F9: Automatic exact 1D CCAM backfill [day_close - 288*60, day_close) (144m baseline + 144m tail)
+        day_close = (int(now_ts) // 86400) * 86400
+        req_1d_start = day_close - 288 * 60
+        present_1m = {int(r[0]) for r in merged_bin_1m}
+        need_1d_backfill = any((req_1d_start + i * 60) not in present_1m for i in range(288))
+        bf_raw = raw.get("k1m_backfill") if raw_override is not None else None
+        if raw_override is None and need_1d_backfill:
+            bf_url = (
+                "https://data-api.binance.vision/api/v3/klines"
+                f"?symbol=BTCUSDT&interval=1m&startTime={req_1d_start * 1000}&endTime={(day_close - 60) * 1000}&limit=500"
+            )
+            bf_data, bf_err, bf_dig = fetch_json_with_meta(bf_url)
+            if bf_dig:
+                digests.append(bf_dig)
+            if bf_err:
+                errors.append(f"k1m_backfill:{bf_err}")
+            bf_raw = bf_data
+        if bf_raw is not None:
+            bf_rows = intraday.parse_binance_1m(bf_raw, now_ts)
+            merged_bin_1m = intraday.merge_1m_rows(merged_bin_1m, bf_rows, now_ts, keep_hours=48)
+
         m1_ts = float(merged_bin_1m[-1][0] + 60) if merged_bin_1m else None
         put("spot_flow", "spot_flow.binance.bars_1m_stored", len(merged_bin_1m), "bars", "klines(1m).stored_48h", "OBSERVED", m1_ts or now_ts, "closed_1m", scope=st_scope)
         b3m, cov3 = intraday.aggregate_1m_bars(merged_bin_1m, 3, now_ts)
         b5m, cov5 = intraday.aggregate_1m_bars(merged_bin_1m, 5, now_ts)
         b15m, cov15 = intraday.aggregate_1m_bars(merged_bin_1m, 15, now_ts)
-        bar_note = ["open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct"]
+        bar_note = ["open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct, prev_close, open_to_close_pct; return_basis: prev_close_to_close"]
         for tag, b_rows, step_s, cad, epi in (
             ("1m", merged_bin_1m, 60, "closed_1m", "OBSERVED"),
             ("3m", b3m, 180, "closed_3m", "DERIVED"),
             ("5m", b5m, 300, "closed_5m", "DERIVED"),
             ("15m", b15m, 900, "closed_15m", "DERIVED"),
         ):
-            summary = intraday.latest_bar_row(b_rows, step_s, has_taker=True)
+            summary = intraday.latest_bar_row(b_rows, step_s, has_taker=True, has_trades=True)
             if summary is not None:
                 put("spot_flow", f"spot_flow.binance.intraday_{tag}_bar", summary, "rows", f"derived:klines(1m).{tag}_bar", epi, float(summary[1]), cad, scope=st_scope, notes=bar_note)
         put("spot_flow", "spot_flow.binance.intraday_coverage", [cov3, cov5, cov15], "rows", "derived:klines(1m).coverage", "DERIVED", m1_ts or now_ts, "closed_1m", scope=st_scope,
-            notes=["3m, 5m, 15m rows: status, step_sec, usable_buckets, dropped_partial, missing_minutes, conflicts, first_open_ts, last_close_ts"])
+            notes=["3m, 5m, 15m rows: status, step_sec, usable_buckets, dropped_partial, missing_minutes, conflicts, first_open_ts, last_close_ts, dropped_edge_partial, dropped_internal_gap"])
         crash_rows = []
         for tag, b_rows, step_s in (("1m", merged_bin_1m, 60), ("3m", b3m, 180), ("5m", b5m, 300), ("15m", b15m, 900)):
             cr = intraday.crash_evidence_row(b_rows, step_s, has_taker=True)
@@ -332,13 +377,14 @@ def collect_binance_spot(
                 crash_rows.append([tag, *cr])
         if crash_rows:
             put("spot_flow", "spot_flow.binance.crash_evidence", crash_rows, "rows", "derived:klines(1m).crash_evidence", "DERIVED", m1_ts or now_ts, "closed_1m", scope=st_scope,
-                notes=["tf, status, open_ts, close_ts, ret_pct, range_pct, atr14, atr14_chg_pct, rel_vol, taker_sell_share_pct, flags"])
+                notes=["tf, status, open_ts, close_ts, ret_pct, range_pct, atr14, atr14_chg_pct, rel_vol, taker_sell_share_pct, flags, prev_close, open_to_close_pct; return_basis: prev_close_to_close"])
         ccam_rows, flagged_evs = intraday.evaluate_ccam(merged_bin_1m, [("1h", 3600, 6), ("4h", 14400, 24), ("1d", 86400, 144)], now_ts)
-        eac_row = intraday.evaluate_eac(merged_bin_1m, flagged_evs, now_ts, horizon_min=60)
+        merged_eac_events = intraday.merge_eac_events(prior_eac_events, flagged_evs, now_ts, keep_hours=48)
+        eac_row = intraday.evaluate_eac(merged_bin_1m, merged_eac_events, now_ts, horizon_min=60)
         put("spot_flow", "spot_flow.binance.ccam_summary", ccam_rows, "rows", "derived:klines(1m).ccam", "DERIVED", m1_ts or now_ts, "closed_1m", scope=st_scope,
             notes=["label, status, close_ts, tail_mins, covered_mins, missing_mins, tail_ret_pct, tail_vol_btc, tail_delta_btc, taker_sell_share_pct, rel_vol, anomalies"])
         put("spot_flow", "spot_flow.binance.eac_summary", eac_row, "rows", "derived:klines(1m).eac", "DERIVED", m1_ts or now_ts, "closed_1m", scope=st_scope,
-            notes=["overall_status, observatory_only, horizon_min, event_rows"])
+            notes=["overall_status, observatory_only, horizon_min, event_rows[tf, anchor_close_ts, anchor_px, state, outcome, elapsed_m, covered_m, missing_m, post_ret_pct, post_cvd_btc, anomalies, window_start_ts, window_end_exclusive_ts]"])
 
     all_m: dict[str, dict[str, Any]] = {}
     for s in sections.values():
@@ -371,7 +417,7 @@ def collect_binance_spot(
         metrics_counts=counts,
         reasons=errors,
     )
-    context = {"invalid_h": invalid_h, "bars_1h": bars_1h, "bars_1d": bars_1d, "bars_1m_bin": merged_bin_1m, "live_px": live_px, "rv30_pct": d1_rv30}
+    context = {"invalid_h": invalid_h, "bars_1h": bars_1h, "bars_1d": bars_1d, "bars_1m_bin": merged_bin_1m, "eac_events": merged_eac_events, "live_px": live_px, "rv30_pct": d1_rv30}
     return health, sections, context
 
 

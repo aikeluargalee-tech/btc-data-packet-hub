@@ -44,10 +44,10 @@ def _valid_1m_row(row: Any) -> list[Any] | None:
         ts = int(row[0])
         o, h, l, c = float(row[1]), float(row[2]), float(row[3]), float(row[4])
         v, qv, tbv = float(row[5]), float(row[6]), float(row[7])
-        tr = int(row[8]) if len(row) >= 9 and row[8] is not None else 0
+        tr = int(row[8]) if len(row) >= 9 and row[8] is not None else None
     except (TypeError, ValueError, OverflowError):
         return None
-    if ts < 0 or ts % 60 != 0 or tr < 0:
+    if ts < 0 or ts % 60 != 0 or (tr is not None and tr < 0):
         return None
     if not (0.01 <= l <= min(o, c) <= max(o, c) <= h <= 1e8):
         return None
@@ -117,7 +117,7 @@ def parse_okx_1m(raw: Any, now_ts: float) -> list[list[Any]]:
                 continue
             vol_btc = float(c[6]) if len(c) > 6 else float(c[5])
             qv = float(c[7]) if len(c) > 7 else 0.0
-            parsed = _valid_1m_row([ts, float(c[1]), float(c[2]), float(c[3]), float(c[4]), vol_btc, qv, 0.0, 0])
+            parsed = _valid_1m_row([ts, float(c[1]), float(c[2]), float(c[3]), float(c[4]), vol_btc, qv, 0.0, None])
         except (TypeError, ValueError, OverflowError):
             continue
         if parsed is None:
@@ -133,17 +133,45 @@ def parse_okx_1m(raw: Any, now_ts: float) -> list[list[Any]]:
     return [slots[t] for t in sorted(slots)]
 
 
-def load_history_1m(path: Path | None) -> dict[str, list[list[Any]]]:
-    empty: dict[str, list[list[Any]]] = {
+def _valid_eac_event(ev: Any) -> dict[str, Any] | None:
+    if not isinstance(ev, dict):
+        return None
+    tf = ev.get("timeframe")
+    ts = ev.get("anchor_close_ts")
+    px = ev.get("anchor_close_price")
+    tret = ev.get("tail_return_pct")
+    if not isinstance(tf, str) or not tf.strip():
+        return None
+    try:
+        ts_i = int(ts)
+        px_f = float(px)
+        tret_f = float(tret)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if ts_i < 0 or not math.isfinite(px_f) or px_f <= 0 or not math.isfinite(tret_f):
+        return None
+    anoms = [str(a) for a in (ev.get("anomalies") or []) if isinstance(a, str) and a.strip()]
+    return {
+        "timeframe": tf.strip(),
+        "anchor_close_ts": ts_i,
+        "anchor_close_price": px_f,
+        "tail_return_pct": tret_f,
+        "anomalies": anoms,
+    }
+
+
+def load_history_1m(path: Path | None) -> dict[str, Any]:
+    empty: dict[str, Any] = {
         "binance_btcusdt_spot_1m": [],
         "okx_btcusdt_swap_1m": [],
+        "eac_events": [],
     }
     if path is None or not path.exists():
         return empty
     data, _ = read_json_file(path)
     if not isinstance(data, dict):
         return empty
-    out: dict[str, list[list[Any]]] = {}
+    out: dict[str, Any] = {}
     for key in ("binance_btcusdt_spot_1m", "okx_btcusdt_swap_1m"):
         rows = data.get(key)
         cleaned: list[list[Any]] = []
@@ -153,7 +181,32 @@ def load_history_1m(path: Path | None) -> dict[str, list[list[Any]]]:
                 if v is not None:
                     cleaned.append(v)
         out[key] = cleaned
+    eac_clean: list[dict[str, Any]] = []
+    if isinstance(data.get("eac_events"), list):
+        for ev in data["eac_events"]:
+            ve = _valid_eac_event(ev)
+            if ve is not None:
+                eac_clean.append(ve)
+    out["eac_events"] = eac_clean
     return out
+
+
+def merge_eac_events(
+    prior_events: Sequence[dict[str, Any]] | None,
+    fresh_flagged: Sequence[dict[str, Any]] | None,
+    now_ts: float,
+    keep_hours: int = 48,
+) -> list[dict[str, Any]]:
+    """Merge prior persisted EAC events with fresh CCAM flagged events, deduplicated by (timeframe, anchor_close_ts)."""
+    cutoff = int(now_ts) - int(keep_hours) * 3600
+    merged: dict[tuple[str, int], dict[str, Any]] = {}
+    for src in (prior_events or (), fresh_flagged or ()):
+        for ev in src:
+            ve = _valid_eac_event(ev)
+            if ve is None or ve["anchor_close_ts"] < cutoff:
+                continue
+            merged[(ve["timeframe"], ve["anchor_close_ts"])] = ve
+    return [merged[k] for k in sorted(merged, key=lambda k: (k[1], k[0]))]
 
 
 def merge_1m_rows(
@@ -182,6 +235,7 @@ def build_history_1m_payload(
     bin_rows: list[list[Any]],
     okx_rows: list[list[Any]],
     now_ts: float,
+    eac_events: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": "1.0",
@@ -190,6 +244,7 @@ def build_history_1m_payload(
         "columns": list(HISTORY_COLUMNS),
         "binance_btcusdt_spot_1m": bin_rows,
         "okx_btcusdt_swap_1m": okx_rows,
+        "eac_events": list(eac_events or []),
     }
 
 
@@ -201,10 +256,10 @@ def aggregate_1m_bars(
     """Aggregate strictly closed, aligned, complete 1m bars into `minutes`-minute buckets.
 
     Returns (agg_bars, coverage_row) where coverage_row is:
-      [status, step_sec, usable_buckets, dropped_partial, missing_minutes, conflicts, first_open_ts, last_close_ts]
+      [status, step_sec, usable_buckets, dropped_partial, missing_minutes, conflicts, first_open_ts, last_close_ts, dropped_edge_partial, dropped_internal_gap]
     """
     if minutes <= 0:
-        return [], ["invalid", 0, 0, 0, 0, 0, None, None]
+        return [], ["invalid", 0, 0, 0, 0, 0, None, None, 0, 0]
     step = int(minutes) * 60
     clean: dict[int, list[Any]] = {}
     conflicts = 0
@@ -224,25 +279,43 @@ def aggregate_1m_bars(
 
     if not clean:
         st = "conflict" if conflicts else "empty"
-        return [], [st, step, 0, 0, 0, conflicts, None, None]
+        return [], [st, step, 0, 0, 0, conflicts, None, None, 0, 0]
 
     buckets: dict[int, dict[int, list[Any]]] = {}
     for ts, v in clean.items():
         buckets.setdefault((ts // step) * step, {})[ts] = v
 
+    sorted_b = sorted(buckets)
+    first_bucket_ts = sorted_b[0]
+    min_clean_ts = min(clean)
+
     out: list[list[Any]] = []
-    dropped_partial = 0
+    dropped_edge_partial = 0
+    dropped_internal_gap = 0
     missing_minutes = 0
-    for b_ts in sorted(buckets):
+    for b_ts in sorted_b:
         if b_ts + step > float(now_ts):
             continue  # strictly skip forming bucket
         bmap = buckets[b_ts]
         req = [b_ts + i * 60 for i in range(minutes)]
-        if len(bmap) != minutes or any(t not in bmap for t in req):
-            dropped_partial += 1
-            missing_minutes += sum(1 for t in req if t not in bmap)
+        missing_slots = [t for t in req if t not in bmap]
+        if missing_slots:
+            missing_minutes += len(missing_slots)
+            is_leading_edge = (
+                b_ts == first_bucket_ts
+                and all(t < min_clean_ts for t in missing_slots)
+            )
+            if is_leading_edge:
+                dropped_edge_partial += 1
+            else:
+                dropped_internal_gap += 1
             continue
         ordered = [bmap[t] for t in req]
+        trades_sum = (
+            sum(int(x[8]) for x in ordered)
+            if all(x[8] is not None for x in ordered)
+            else None
+        )
         out.append([
             b_ts,
             float(ordered[0][1]),
@@ -252,10 +325,11 @@ def aggregate_1m_bars(
             sum(float(x[5]) for x in ordered),
             sum(float(x[6]) for x in ordered),
             sum(float(x[7]) for x in ordered),
-            sum(int(x[8]) for x in ordered),
+            trades_sum,
         ])
 
-    status = "complete" if (out and dropped_partial == 0 and conflicts == 0) else ("partial" if out else "empty")
+    dropped_partial = dropped_edge_partial + dropped_internal_gap
+    status = "complete" if (out and dropped_internal_gap == 0 and conflicts == 0) else ("partial" if out else "empty")
     cov = [
         status,
         step,
@@ -265,6 +339,8 @@ def aggregate_1m_bars(
         conflicts,
         out[0][0] if out else None,
         (out[-1][0] + step) if out else None,
+        dropped_edge_partial,
+        dropped_internal_gap,
     ]
     return out, cov
 
@@ -273,8 +349,9 @@ def latest_bar_row(
     bars: Sequence[Sequence[Any]] | None,
     step_sec: int,
     has_taker: bool = True,
+    has_trades: bool = True,
 ) -> list[Any] | None:
-    """Return [open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct]."""
+    """Return [open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct, prev_close, open_to_close_pct]."""
     if not bars:
         return None
     last = bars[-1]
@@ -283,11 +360,12 @@ def latest_bar_row(
     vol = float(last[5])
     qv = float(last[6]) if len(last) >= 7 else 0.0
     tbv = float(last[7]) if len(last) >= 8 else 0.0
-    trades = int(last[8]) if len(last) >= 9 and last[8] is not None else 0
+    trades = int(last[8]) if (has_trades and len(last) >= 9 and last[8] is not None) else None
     t_buy: float | None = tbv if (has_taker and (tbv > 0.0 or vol == 0.0)) else None
     t_sell: float | None = (vol - t_buy) if t_buy is not None else None
     delta: float | None = (t_buy - t_sell) if (t_buy is not None and t_sell is not None) else None
     ret_pct = ((c / prev_c) - 1.0) * 100.0 if prev_c > 0 else None
+    o2c_pct = ((c / o) - 1.0) * 100.0 if o > 0 else None
     rng_pct = ((h - l) / o * 100.0) if o > 0 else None
     return [
         int(last[0]),
@@ -304,6 +382,8 @@ def latest_bar_row(
         trades,
         _r(ret_pct, 4),
         _r(rng_pct, 4),
+        _r(prev_c, 2),
+        _r(o2c_pct, 4),
     ]
 
 
@@ -328,13 +408,14 @@ def crash_evidence_row(
     step_sec: int,
     has_taker: bool = True,
 ) -> list[Any] | None:
-    """Return [status, open_ts, close_ts, ret_pct, range_pct, atr14, atr14_chg_pct, rel_vol, taker_sell_share_pct, flags]."""
+    """Return [status, open_ts, close_ts, ret_pct, range_pct, atr14, atr14_chg_pct, rel_vol, taker_sell_share_pct, flags, prev_close, open_to_close_pct]."""
     if not bars or len(bars) < 2:
         return None
     last, prev = bars[-1], bars[-2]
     o, h, l, c, v = float(last[1]), float(last[2]), float(last[3]), float(last[4]), float(last[5])
     prev_c = float(prev[4])
     ret_pct = ((c / prev_c) - 1.0) * 100.0 if prev_c > 0 else None
+    o2c_pct = ((c / o) - 1.0) * 100.0 if o > 0 else None
     rng_pct = ((h - l) / o * 100.0) if o > 0 else None
 
     kb = _to_kline_bars(bars, step_sec)
@@ -371,6 +452,8 @@ def crash_evidence_row(
         _r(rel_vol, 2),
         _r(taker_sell_share, 2),
         flags,
+        _r(prev_c, 2),
+        _r(o2c_pct, 4),
     ]
 
 
@@ -475,10 +558,11 @@ def evaluate_eac(
 
     for ev in flagged_events:
         start_ts = int(ev["anchor_close_ts"])
+        window_end_excl = start_ts + int(horizon_min) * 60
         anchor_px = float(ev["anchor_close_price"])
         tail_ret = float(ev["tail_return_pct"])
         elapsed_max = max(0, min(int(horizon_min), (int(now_ts) - start_ts) // 60))
-        req_slots = [start_ts + i * 60 for i in range(elapsed_max)]
+        req_slots = [start_ts + i * 60 for i in range(elapsed_max) if (start_ts + i * 60) < window_end_excl]
         present = [by_ts[t] for t in req_slots if t in by_ts]
         missing_n = len(req_slots) - len(present)
 
@@ -518,6 +602,8 @@ def evaluate_eac(
             _r(post_ret, 4),
             _r(post_delta, 4),
             list(ev.get("anomalies") or []),
+            start_ts,
+            window_end_excl,
         ])
 
     return [
