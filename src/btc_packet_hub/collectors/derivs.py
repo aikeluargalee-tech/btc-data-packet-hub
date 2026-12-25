@@ -7,6 +7,7 @@ import math
 import time
 from typing import Any
 
+from btc_packet_hub import intraday
 from btc_packet_hub.envelope import count_statuses, make_metric, make_spoke_health
 from btc_packet_hub.fetcher import combine_digests, fetch_json_with_meta
 from btc_packet_hub.indicators import book_bands, bs_25d_strikes, publish_depth, percentile_rank
@@ -52,6 +53,8 @@ def collect_okx_market(
     cfg: dict[str, Any],
     *,
     raw_override: dict[str, Any] | None = None,
+    prior_okx_1m: list[list[Any]] | None = None,
+    okx_ctx: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, dict[str, Any]]]]:
     src_cfg = cfg["sources"]["okx_market"]
     max_age_h = float(cfg["spoke_max_age_h"]["okx_market"])
@@ -68,9 +71,11 @@ def collect_okx_market(
         "oi_4h": "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=4H&limit=30",
         "funding": "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP",
         "funding_hist": "https://www.okx.com/api/v5/public/funding-rate-history?instId=BTC-USDT-SWAP&limit=100",
+        "taker_5m": "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?instId=BTC-USDT-SWAP&period=5m&unit=0&limit=24",
         "taker_15m": "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?instId=BTC-USDT-SWAP&period=15m&unit=0&limit=32",
         "taker_1h": "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?instId=BTC-USDT-SWAP&period=1H&unit=0&limit=48",
         "taker_1d": "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?instId=BTC-USDT-SWAP&period=1D&unit=0&limit=35",
+        "swap_1m": "https://www.okx.com/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=1m&limit=300",
         "ls_ratio": "https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=BTC&period=1H",
     }
 
@@ -254,6 +259,31 @@ def collect_okx_market(
             ts, cadence, swap_scope, conflict_reason=error, missing_reason="incomplete_cvd_window",
             notes=["1D opens 00:00 SGT."] if step==86400 else [])
 
+
+    # Wave 2: Closed 5m perp CVD & rolling 48h OKX BTC-USDT-SWAP 1m intraday summary
+    if raw.get("taker_5m") is not None:
+        t5 = _closed_okx_taker(raw.get("taker_5m"), now_ts, 300)
+        v5, ts5, err5 = _sum_perp_cvd(t5, 1, 300, now_ts)
+        put("derivs", "derivs.okx.perp_cvd_5m_btc", v5, "BTC", "derived:taker-volume-contract(BTC-USDT-SWAP,unit=0,300s).cvd_1bar", "DERIVED", ts5, "closed_5m", swap_scope, conflict_reason=err5, missing_reason="incomplete_cvd_window")
+
+    if raw.get("swap_1m") is not None or prior_okx_1m:
+        fresh_okx_1m = intraday.parse_okx_1m(raw.get("swap_1m"), now_ts)
+        merged_okx_1m = intraday.merge_1m_rows(prior_okx_1m, fresh_okx_1m, now_ts, keep_hours=48)
+        if okx_ctx is not None:
+            okx_ctx["bars_1m_okx"] = merged_okx_1m
+        o1_ts = float(merged_okx_1m[-1][0] + 60) if merged_okx_1m else None
+        put("derivs", "derivs.okx.swap_bars_1m_stored", len(merged_okx_1m), "bars", "candles(BTC-USDT-SWAP,1m).stored_48h", "OBSERVED", o1_ts or now_ts, "closed_1m", swap_scope)
+        o3m, _ = intraday.aggregate_1m_bars(merged_okx_1m, 3, now_ts)
+        o5m, _ = intraday.aggregate_1m_bars(merged_okx_1m, 5, now_ts)
+        o15m, _ = intraday.aggregate_1m_bars(merged_okx_1m, 15, now_ts)
+        sum_rows = []
+        for tag, o_rows, step_s in (("1m", merged_okx_1m, 60), ("3m", o3m, 180), ("5m", o5m, 300), ("15m", o15m, 900)):
+            sr = intraday.latest_bar_row(o_rows, step_s, has_taker=False)
+            if sr is not None:
+                sum_rows.append([tag, *sr])
+        if sum_rows:
+            put("derivs", "derivs.okx.swap_intraday_summary", sum_rows, "rows", "derived:candles(BTC-USDT-SWAP,1m).summary", "DERIVED", o1_ts or now_ts, "closed_1m", swap_scope,
+                notes=["tf, open_ts, close_ts, o, h, l, c, vol_btc, quote_vol, taker_buy_btc, taker_sell_btc, signed_delta_btc, trades, ret_pct, range_pct"])
 
     ls_rows = (raw.get("ls_ratio") or {}).get("data") if isinstance(raw.get("ls_ratio"), dict) else []
     ls_top = ls_rows[0] if isinstance(ls_rows, list) and ls_rows else None

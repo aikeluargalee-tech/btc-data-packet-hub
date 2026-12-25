@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION
+from btc_packet_hub import PACKET_NAME, SCHEMA_VERSION, intraday
 from . import keyhole
 from btc_packet_hub.collectors import derivs, network, news, onchain_macro, spot
 from btc_packet_hub.crosscheck import build_cross_checks
 from btc_packet_hub.envelope import check_bounds, count_statuses, make_metric
-from btc_packet_hub.fetcher import read_json_file, sha256_prefixed
+from btc_packet_hub.fetcher import read_json_file, sha256_prefixed, write_json_atomic
 from btc_packet_hub.timefmt import UTC, parse_iso_utc, to_display_dual, to_iso_sgt, to_iso_utc
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "contract_v1.json"
@@ -181,22 +181,28 @@ def build_master_packet(
     prev_content_hash: str | None = None,
     prev_last_data_change_ts: float | None = None,
     config: dict[str, Any] | None = None,
+    prior_history_1m: dict[str, list[list[Any]]] | None = None,
+    history_1m_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ts = float(now_ts) if now_ts is not None else dt.datetime.now(UTC).timestamp()
     cfg = config or load_contract()
 
-    def isolated(collector, *args, raw_override):
+    def isolated(collector, *args, raw_override, **kwargs):
         try:
-            return collector(*args, raw_override=raw_override)
+            return collector(*args, raw_override=raw_override, **kwargs)
         except (TypeError, AttributeError, LookupError, ArithmeticError, ValueError) as exc:
             # Reuse the collector's empty schema without another network attempt.
             result = collector(*args, raw_override={})
             result[0].update(status="OFFLINE", reasons=["malformed_input:"+type(exc).__name__])
             return result
 
-    h_bin, s_bin, bin_ctx = isolated(spot.collect_binance_spot, ts, cfg, raw_override=binance_raw)
+    prior_bin_1m = (prior_history_1m or {}).get("binance_btcusdt_spot_1m") or None
+    prior_okx_1m = (prior_history_1m or {}).get("okx_btcusdt_swap_1m") or None
+    okx_ctx: dict[str, Any] = {}
+
+    h_bin, s_bin, bin_ctx = isolated(spot.collect_binance_spot, ts, cfg, raw_override=binance_raw, prior_bin_1m=prior_bin_1m)
     h_venues, b_venues = isolated(spot.collect_spot_venues, ts, cfg, bin_ctx, raw_override=spot_venues_raw)
-    h_okx, s_okx = isolated(derivs.collect_okx_market, ts, cfg, raw_override=okx_raw)
+    h_okx, s_okx = isolated(derivs.collect_okx_market, ts, cfg, raw_override=okx_raw, prior_okx_1m=prior_okx_1m, okx_ctx=okx_ctx)
     h_der, b_der = isolated(derivs.collect_deribit_options, ts, cfg, bin_ctx, raw_override=deribit_raw)
     h_net, b_net = isolated(network.collect_bitcoin_network, ts, cfg, raw_override=network_raw)
     h_ocm, s_ocm = isolated(onchain_macro.collect_onchain_macro, ts, cfg, bin_ctx, raw_override=onchain_macro_raw)
@@ -217,6 +223,46 @@ def build_master_packet(
                "levels, totals, proximity or 24h/1W/1M history. No collection enabled."])
     if model_reader is not None:
         sections["derivs"][keyhole.KEY] = model_reader()
+
+    # Wave 2: Matched 15m/1h/4h/24h positioning summary (only when OKX 5m/1H OI delta exists)
+    if "derivs.okx.oi_15m_delta_btc" in sections["derivs"]:
+        def _val(sec: str, key: str) -> Any:
+            return (sections.get(sec, {}).get(key) or {}).get("value")
+
+        b15 = _val("spot_flow", "spot_flow.binance.intraday_15m_bar")
+        b1h_rows = bin_ctx.get("bars_1h") or []
+        def _ret_h(n_bars: int) -> float | None:
+            if len(b1h_rows) < n_bars:
+                return None
+            w = b1h_rows[-n_bars:]
+            return round((w[-1].close / w[0].open - 1.0) * 100.0, 4) if w[0].open > 0 else None
+
+        matched_rows = [
+            ["15m", b15[12] if isinstance(b15, list) and len(b15) > 12 else None, _val("derivs", "derivs.okx.oi_15m_delta_btc"), _val("derivs", "derivs.okx.oi_15m_delta_usd"), _val("derivs", "derivs.okx.oi_15m_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_15m_btc"), _val("derivs", "derivs.okx.perp_cvd_15m_btc")],
+            ["1h", _ret_h(1), _val("derivs", "derivs.okx.oi_1h_delta_btc"), _val("derivs", "derivs.okx.oi_1h_delta_usd"), _val("derivs", "derivs.okx.oi_1h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_1h_1hbars_btc"), _val("derivs", "derivs.okx.perp_cvd_1h_1hbars_btc")],
+            ["4h", _ret_h(4), _val("derivs", "derivs.okx.oi_4h_delta_btc"), None, _val("derivs", "derivs.okx.oi_4h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_4h_btc"), _val("derivs", "derivs.okx.perp_cvd_4h_btc")],
+            ["24h", _ret_h(24), _val("derivs", "derivs.okx.oi_24h_delta_btc"), None, _val("derivs", "derivs.okx.oi_24h_delta_pct"), _val("spot_flow", "spot_flow.binance.spot_cvd_24h_btc"), _val("derivs", "derivs.okx.perp_cvd_24h_btc")],
+        ]
+        m_as_of = ts
+        sections["derivs"]["derivs.matched_positioning_summary"] = make_metric(
+            value=matched_rows,
+            unit="rows",
+            source="okx_market:derived:matched_15m_1h_4h_24h",
+            epistemic_class="DERIVED",
+            as_of_ts=m_as_of,
+            now_ts=ts,
+            max_age_h=float(cfg["metric_max_age_h"]["closed_1h"]),
+            future_skew_s=float(cfg.get("future_skew_s", 600.0)),
+            scope="binance_spot_vs_okx_swap",
+            cadence="closed_1h",
+            notes=["window, px_chg_pct, oi_delta_btc, oi_delta_usd, oi_delta_pct, spot_cvd_btc, perp_cvd_btc"],
+        )
+
+    if history_1m_out is not None:
+        bin_1m_out = bin_ctx.get("bars_1m_bin") or []
+        okx_1m_out = okx_ctx.get("bars_1m_okx") or []
+        if bin_1m_out or okx_1m_out:
+            history_1m_out.update(intraday.build_history_1m_payload(bin_1m_out, okx_1m_out, ts))
     sections["onchain"].update(s_ocm["onchain"])
     sections["flows"].update(s_ocm["flows"])
     sections["macro"].update(s_ocm["macro"])
@@ -365,6 +411,9 @@ def fetch_and_build(
         )
     else:
         prior = None
+        hist_path = existing_out_path.parent / "history_1m.json" if existing_out_path else None
+        prior_hist = intraday.load_history_1m(hist_path) if hist_path else None
+        hist_out: dict[str, Any] = {}
         if existing_out_path and existing_out_path.is_file():
             try:
                 prior = json.loads(existing_out_path.read_text())["sections"]["derivs"].get(keyhole.KEY)
@@ -377,7 +426,11 @@ def fetch_and_build(
             prev_content_hash=prev_hash,
             prev_last_data_change_ts=prev_change_ts,
             config=cfg,
+            prior_history_1m=prior_hist,
+            history_1m_out=hist_out,
         )
+        if hist_path and hist_out:
+            write_json_atomic(hist_path, hist_out)
 
     if pack_no is None and pkt["upstream_unchanged"] and prev_no >= 1:
         pkt["pack_no"] = prev_no

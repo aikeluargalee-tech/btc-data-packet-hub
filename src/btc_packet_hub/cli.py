@@ -117,10 +117,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         write_json_atomic(out_path, packet)
         sp_txt = " ".join(f"{k}={v['status']}" for k, v in packet["spokes"].items())
+        h1m_path = out_path.parent / "history_1m.json"
+        h1m_note = ""
+        if h1m_path.exists():
+            h1m_data, _ = read_json_file(h1m_path)
+            if isinstance(h1m_data, dict):
+                h1m_note = f" | 1m_bin={len(h1m_data.get('binance_btcusdt_spot_1m') or [])} 1m_okx={len(h1m_data.get('okx_btcusdt_swap_1m') or [])}"
         print(
             f"Wrote {out_path} | pack=#{packet['pack_no']} unchanged={packet['upstream_unchanged']} | "
             f"hash={packet['content_hash'][:19]} | {packet['generated_display']} | "
-            f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])} | {sp_txt}"
+            f"hub={packet['hub_status']} complete={packet['complete']} metrics={len(packet['metrics_index'])}{h1m_note} | {sp_txt}"
         )
         return 0
 
