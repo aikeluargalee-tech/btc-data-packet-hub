@@ -431,3 +431,162 @@ def z_score_last(series: Sequence[float]) -> float | None:
     if sd <= 0:
         return None
     return round((series[-1] - mean) / sd, 2)
+
+
+def ema_series(values: Sequence[float], period: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    if len(values) < period or period <= 0:
+        return out
+    k = 2.0 / (period + 1.0)
+    cur = sum(values[:period]) / period
+    out[period - 1] = cur
+    for i in range(period, len(values)):
+        cur = values[i] * k + cur * (1.0 - k)
+        out[i] = cur
+    return out
+
+
+def rsi_series(closes: Sequence[float], period: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(closes)
+    if len(closes) < period + 1 or period <= 0:
+        return out
+    gains = [max(0.0, closes[i] - closes[i - 1]) for i in range(1, len(closes))]
+    losses = [max(0.0, closes[i - 1] - closes[i]) for i in range(1, len(closes))]
+    avg_g = sum(gains[:period]) / period
+    avg_l = sum(losses[:period]) / period
+    out[period] = 100.0 if avg_l == 0.0 else 100.0 - (100.0 / (1.0 + avg_g / avg_l))
+    for i in range(period, len(gains)):
+        avg_g = (avg_g * (period - 1) + gains[i]) / period
+        avg_l = (avg_l * (period - 1) + losses[i]) / period
+        out[i + 1] = 100.0 if avg_l == 0.0 else 100.0 - (100.0 / (1.0 + avg_g / avg_l))
+    return out
+
+
+def macd(
+    closes: Sequence[float], fast: int = 12, slow: int = 26, signal: int = 9
+) -> tuple[float, float, float, list[float | None]] | None:
+    """Return (macd_line, signal_line, histogram, hist_series) or None if insufficient warmup."""
+    if len(closes) < slow + signal:
+        return None
+    ef = ema_series(closes, fast)
+    es = ema_series(closes, slow)
+    line: list[float | None] = [
+        (ef[i] - es[i]) if (ef[i] is not None and es[i] is not None) else None for i in range(len(closes))
+    ]
+    valid_idx = [i for i, v in enumerate(line) if v is not None]
+    if len(valid_idx) < signal:
+        return None
+    sig_valid = ema_series([float(line[i]) for i in valid_idx], signal)  # type: ignore[arg-type]
+    sig_ser: list[float | None] = [None] * len(closes)
+    hist_ser: list[float | None] = [None] * len(closes)
+    for pos, idx in enumerate(valid_idx):
+        sv = sig_valid[pos]
+        if sv is not None and line[idx] is not None:
+            sig_ser[idx] = sv
+            hist_ser[idx] = float(line[idx]) - sv
+    if sig_ser[-1] is None or line[-1] is None or hist_ser[-1] is None:
+        return None
+    return round(float(line[-1]), 2), round(float(sig_ser[-1]), 2), round(float(hist_ser[-1]), 2), hist_ser
+
+
+def synthesize_weekly_bars(d1_bars: Sequence[KlineBar], now_ts: float | None = None) -> list[KlineBar]:
+    """Build strictly complete Monday-00:00-UTC weekly bars from 7 consecutive closed daily bars."""
+    offset = 4 * 86400  # 1970-01-01 was Thursday
+    day_map = {
+        b.open_ts: b
+        for b in d1_bars
+        if b.open_ts % 86400 == 0 and (now_ts is None or b.open_ts + 86400 <= int(now_ts))
+    }
+    if len(day_map) < 7:
+        return []
+    first_d, last_d = min(day_map), max(day_map)
+    w_ts = first_d - ((first_d - offset) % 604800)
+    if w_ts < first_d:
+        w_ts += 604800
+    out: list[KlineBar] = []
+    while w_ts + 604800 <= last_d + 86400:
+        if now_ts is not None and w_ts + 604800 > int(now_ts):
+            break
+        days = [day_map.get(w_ts + i * 86400) for i in range(7)]
+        if all(d is not None for d in days):
+            ds = [d for d in days if d is not None]
+            out.append(
+                KlineBar(
+                    open_ts=w_ts,
+                    close_ts=w_ts + 604800 - 1,
+                    open=ds[0].open,
+                    high=max(d.high for d in ds),
+                    low=min(d.low for d in ds),
+                    close=ds[-1].close,
+                    volume=sum(d.volume for d in ds),
+                    taker_buy_base=sum(d.taker_buy_base for d in ds),
+                )
+            )
+        w_ts += 604800
+    return out
+
+
+def detect_divergences(
+    bars: Sequence[KlineBar],
+    osc_values: Sequence[float | None],
+    step_sec: int,
+    osc_name: str = "rsi14",
+    left: int = 2,
+    right: int = 2,
+    max_bars_back: int = 120,
+) -> list[list[Any]]:
+    """Return neutral regular divergence rows [kind, osc, p1_ts, p2_ts, confirm_ts, p1, p2, o1, o2]."""
+    if not bars or len(bars) != len(osc_values):
+        return []
+    start = max(0, len(bars) - max_bars_back)
+    hi_pivs: list[tuple[int, float, float]] = []
+    lo_pivs: list[tuple[int, float, float]] = []
+    for i in range(max(start, left), len(bars) - right):
+        ov = osc_values[i]
+        if ov is None or not math.isfinite(ov):
+            continue
+        hi, lo = bars[i].high, bars[i].low
+        others = [j for j in range(i - left, i + right + 1) if j != i]
+        if all(hi >= bars[j].high for j in others) and any(hi > bars[j].high for j in others):
+            hi_pivs.append((bars[i].open_ts, hi, float(ov)))
+        if all(lo <= bars[j].low for j in others) and any(lo < bars[j].low for j in others):
+            lo_pivs.append((bars[i].open_ts, lo, float(ov)))
+    rows: list[list[Any]] = []
+    for (t1, p1, o1), (t2, p2, o2) in zip(hi_pivs, hi_pivs[1:]):
+        if p2 > p1 and o2 < o1:
+            rows.append(["neg_regular", osc_name, t1, t2, t2 + (right + 1) * step_sec, round(p1, 2), round(p2, 2), round(o1, 2), round(o2, 2)])
+    for (t1, p1, o1), (t2, p2, o2) in zip(lo_pivs, lo_pivs[1:]):
+        if p2 < p1 and o2 > o1:
+            rows.append(["pos_regular", osc_name, t1, t2, t2 + (right + 1) * step_sec, round(p1, 2), round(p2, 2), round(o1, 2), round(o2, 2)])
+    rows.sort(key=lambda r: int(r[4]), reverse=True)
+    return rows[:4]
+
+
+def stored_window_drawdown(bars: Sequence[KlineBar]) -> list[Any] | None:
+    """Return [bars_n, start_ts, peak_hi, peak_hi_ts, peak_close, trough, trough_ts, cur_close, dd_hi_pct, dd_cl_pct, recovered]."""
+    if not bars:
+        return None
+    peak_i = max(range(len(bars)), key=lambda i: bars[i].high)
+    peak_b = bars[peak_i]
+    peak_close = max(b.close for b in bars)
+    trough_b = min(bars[peak_i:], key=lambda b: b.low)
+    cur = bars[-1].close
+    dd_hi = round((cur / peak_b.high - 1.0) * 100.0, 2) if peak_b.high > 0 else None
+    dd_cl = round((cur / peak_close - 1.0) * 100.0, 2) if peak_close > 0 else None
+    return [
+        len(bars), bars[0].open_ts, round(peak_b.high, 2), peak_b.open_ts,
+        round(peak_close, 2), round(trough_b.low, 2), trough_b.open_ts,
+        round(cur, 2), dd_hi, dd_cl, bool(cur >= peak_b.high),
+    ]
+
+
+def bs_25d_strikes(spot: float | None, atm_iv_pct: float | None, dte: float | None) -> tuple[float | None, float | None]:
+    """Return (~25-delta put_strike, ~25-delta call_strike) using stdlib log-normal delta."""
+    if not spot or not atm_iv_pct or not dte or spot <= 0 or atm_iv_pct <= 0 or dte <= 0:
+        return None, None
+    z = 0.67448975
+    t_yr = float(dte) / 365.0
+    sigma = float(atm_iv_pct) / 100.0
+    sig_sqrt_t = sigma * math.sqrt(t_yr)
+    drift = 0.5 * sigma * sigma * t_yr
+    return float(spot) * math.exp(-z * sig_sqrt_t + drift), float(spot) * math.exp(z * sig_sqrt_t + drift)

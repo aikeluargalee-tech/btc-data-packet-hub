@@ -106,6 +106,7 @@
     "onchain_daily": 96.0,
     "tradfi_bday": 120.0,
     "weekly": 240.0,
+    "monthly": 1800.0,
     "news_cycle": 2.0
   },
   "future_skew_s": 600,

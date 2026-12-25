@@ -10,13 +10,18 @@ from btc_packet_hub.indicators import (
     KlineBar,
     absorption_proxies,
     book_bands, publish_depth, contiguous,
+    detect_divergences,
     ema,
+    macd,
     parse_binance_klines,
     realized_vol_30d,
     rolling_vwap,
+    rsi_series,
     sma,
     spot_cvd_btc,
+    stored_window_drawdown,
     swing_levels_7bar,
+    synthesize_weekly_bars,
     wilder_adx,
     wilder_atr,
     wilder_rsi,
@@ -46,6 +51,7 @@ def collect_binance_spot(
 
     endpoints = {
         "ticker": "https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT",
+        "ticker_24hr": "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",
         "k15m": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=100",
         "k1h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=750",
         "k4h": "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=120",
@@ -151,6 +157,42 @@ def collect_binance_spot(
     put("structure", "structure.binance.d1_fractal_lower_usd", frac["lower"], "USD", "derived:klines(1d).fractal_7bar_lower", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
     put("structure", "structure.binance.d1_fractal_floor_usd", frac["floor"], "USD", "derived:klines(1d).fractal_7bar_floor", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
 
+    # T1 (1D/1W MACD, 1W RSI14, regular divergences) & B5 (stored-window drawdown)
+    d1_all_closes = [b.close for b in days]
+    d1_macd_res = macd(d1_all_closes, 12, 26, 9)
+    d1_rsi_ser = rsi_series(d1_all_closes, 14)
+    d1_divs = detect_divergences(days, d1_rsi_ser, 86400, "rsi14")
+    if d1_macd_res:
+        d1_divs.extend(detect_divergences(days, d1_macd_res[3], 86400, "macd_hist"))
+        d1_divs.sort(key=lambda r: int(r[4]), reverse=True)
+        d1_divs = d1_divs[:4]
+    put("structure", "structure.binance.d1_macd_line", d1_macd_res[0] if d1_macd_res else None, "USD", "derived:klines(1d).macd_12_26_9", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
+    put("structure", "structure.binance.d1_macd_signal", d1_macd_res[1] if d1_macd_res else None, "USD", "derived:klines(1d).macd_signal_9", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
+    put("structure", "structure.binance.d1_macd_hist", d1_macd_res[2] if d1_macd_res else None, "USD", "derived:klines(1d).macd_hist", "DERIVED", d1_ts, "closed_1d", scope=st_scope)
+    put("structure", "structure.binance.d1_divergences", d1_divs if days else None, "rows", "derived:klines(1d).divergences", "DERIVED", d1_ts, "closed_1d", scope=st_scope,
+        notes=["kind, osc, pivot_1_ts, pivot_2_ts, confirm_ts, price_1, price_2, osc_1, osc_2"])
+    dd_row = stored_window_drawdown(days)
+    put("structure", "structure.binance.d1_drawdown_window", dd_row, "rows", "derived:klines(1d).stored_window_drawdown", "DERIVED", d1_ts, "closed_1d", scope=st_scope,
+        notes=["Stored 1D window only: bars_n, start_ts, peak_high, peak_high_ts, peak_close, trough, trough_ts, cur_close, dd_high_pct, dd_close_pct, recovered"])
+
+    w1_bars = synthesize_weekly_bars(days, now_ts=now_ts)
+    w1_ts = float(w1_bars[-1].close_ts + 1) if w1_bars else None
+    w1_closes = [b.close for b in w1_bars]
+    w1_rsi_ser = rsi_series(w1_closes, 14)
+    w1_macd_res = macd(w1_closes, 12, 26, 9)
+    w1_divs = detect_divergences(w1_bars, w1_rsi_ser, 604800, "rsi14", max_bars_back=60)
+    if w1_macd_res:
+        w1_divs.extend(detect_divergences(w1_bars, w1_macd_res[3], 604800, "macd_hist", max_bars_back=60))
+        w1_divs.sort(key=lambda r: int(r[4]), reverse=True)
+        w1_divs = w1_divs[:4]
+    put("structure", "structure.binance.w1_bars_closed", len(w1_bars), "bars", "derived:klines(1d).monday_utc_weekly", "DERIVED", w1_ts, "weekly", scope=st_scope)
+    put("structure", "structure.binance.w1_rsi14", round(w1_rsi_ser[-1], 1) if w1_rsi_ser and w1_rsi_ser[-1] is not None else None, "index_0_100", "derived:klines(1w).rsi14", "DERIVED", w1_ts, "weekly", scope=st_scope)
+    put("structure", "structure.binance.w1_macd_line", w1_macd_res[0] if w1_macd_res else None, "USD", "derived:klines(1w).macd_12_26_9", "DERIVED", w1_ts, "weekly", scope=st_scope)
+    put("structure", "structure.binance.w1_macd_signal", w1_macd_res[1] if w1_macd_res else None, "USD", "derived:klines(1w).macd_signal_9", "DERIVED", w1_ts, "weekly", scope=st_scope)
+    put("structure", "structure.binance.w1_macd_hist", w1_macd_res[2] if w1_macd_res else None, "USD", "derived:klines(1w).macd_hist", "DERIVED", w1_ts, "weekly", scope=st_scope)
+    put("structure", "structure.binance.w1_divergences", w1_divs if w1_bars else None, "rows", "derived:klines(1w).divergences", "DERIVED", w1_ts, "weekly", scope=st_scope,
+        notes=["kind, osc, pivot_1_ts, pivot_2_ts, confirm_ts, price_1, price_2, osc_1, osc_2"])
+
     # --- 4H STRUCTURE ---
     h4_ts = float(bars_4h[-1].close_ts + 1) if bars_4h else None
     h4_last = bars_4h[-1] if bars_4h else None
@@ -199,9 +241,27 @@ def collect_binance_spot(
     publish_profiles(put, raw.get("k1h"), now_ts, sections["structure"])
     publish_profile_links(put, sections["structure"], now_ts)
 
-    # --- SPOT FLOW: Live price, MULTI-TIMEFRAME SPOT CVD (15m/1h/4h/24h/7d/30d), 15m proxies, L2 ---
+    # --- SPOT FLOW: Live price, F1 rolling 24H summary, MULTI-TIMEFRAME SPOT CVD, 15m proxies, L2 ---
     spot_ts = now_ts if live_px is not None else None
     put("spot_flow", "spot_flow.binance.spot_usd", live_px, "USD", "ticker/price.price", "OBSERVED", spot_ts, "live_snapshot", conflict_reason="invalid_spot" if bad_tick else None)
+
+    t24 = raw.get("ticker_24hr") if isinstance(raw.get("ticker_24hr"), dict) else None
+    if t24 and num_or_none(t24.get("highPrice")) is not None:
+        t24_open_ms = num_or_none(t24.get("openTime"))
+        t24_close_ms = num_or_none(t24.get("closeTime"))
+        t24_row = [
+            int(t24_open_ms // 1000) if t24_open_ms else None,
+            int(t24_close_ms // 1000) if t24_close_ms else int(now_ts),
+            num_or_none(t24.get("lowPrice")),
+            num_or_none(t24.get("highPrice")),
+            num_or_none(t24.get("lastPrice")),
+            num_or_none(t24.get("priceChangePercent")),
+            num_or_none(t24.get("volume")),
+            num_or_none(t24.get("quoteVolume")),
+            int(t24["count"]) if t24.get("count") is not None else None,
+        ]
+        put("spot_flow", "spot_flow.binance.rolling_24h_summary", t24_row, "rows", "ticker/24hr", "OBSERVED", now_ts, "live_snapshot",
+            notes=["open_ts, close_ts, low_usdt, high_usdt, last_usdt, chg_pct, vol_btc, quote_vol_usdt, trade_count"])
 
     m15_ts = float(bars_15m[-1].close_ts + 1) if bars_15m else None
     for tag, step, count, end in (
@@ -295,6 +355,8 @@ def collect_spot_venues(
         "cb_ticker": "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
         "cb_candles": "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600",
         "kraken": "https://api.kraken.com/0/public/Ticker?pair=XBTUSD",
+        "cb_usdt": "https://api.exchange.coinbase.com/products/USDT-USD/ticker",
+        "kr_usdt": "https://api.kraken.com/0/public/Ticker?pair=USDTUSD",
     }
     if raw_override is not None:
         raw = raw_override
@@ -368,6 +430,23 @@ def collect_spot_venues(
         premium.update(status="CONFLICT", reason="invalid_or_conflicting_premium_slot")
     elif prem_24h_avg is None:
         premium.update(reason=f"matched_{len(samples)}_of_24_hours")
+
+    # F11: USDT/USD peg stability canary (Coinbase + Kraken, >25 bps deviation warning)
+    cb_u_px = num_or_none((raw.get("cb_usdt") or {}).get("price")) if isinstance(raw.get("cb_usdt"), dict) else None
+    if cb_u_px is not None and not (0.5 <= cb_u_px <= 1.5):
+        cb_u_px = None
+    kr_u_res = (raw.get("kr_usdt") or {}).get("result") if isinstance(raw.get("kr_usdt"), dict) else {}
+    kr_u_pair = next(iter(kr_u_res.values()), {}) if isinstance(kr_u_res, dict) else {}
+    kr_u_px = num_or_none((kr_u_pair.get("c") or [None])[0]) if isinstance(kr_u_pair, dict) else None
+    if kr_u_px is not None and not (0.5 <= kr_u_px <= 1.5):
+        kr_u_px = None
+    if cb_u_px is not None or kr_u_px is not None:
+        put("spot_flow.coinbase.usdt_usd_price", round(cb_u_px, 6) if cb_u_px is not None else None, "USD", "coinbase/USDT-USD.price", "OBSERVED", now_ts if cb_u_px is not None else None, "live_snapshot", "coinbase_usdt_usd")
+        put("spot_flow.coinbase.usdt_usd_dev_bps", round((cb_u_px - 1.0) * 10000.0, 2) if cb_u_px is not None else None, "bps", "derived:cb_usdt_minus_1", "DERIVED", now_ts if cb_u_px is not None else None, "live_snapshot", "coinbase_usdt_usd")
+        put("spot_flow.kraken.usdt_usd_price", round(kr_u_px, 6) if kr_u_px is not None else None, "USD", "kraken/USDTUSD.c[0]", "OBSERVED", now_ts if kr_u_px is not None else None, "live_snapshot", "kraken_usdt_usd")
+        put("spot_flow.kraken.usdt_usd_dev_bps", round((kr_u_px - 1.0) * 10000.0, 2) if kr_u_px is not None else None, "bps", "derived:kr_usdt_minus_1", "DERIVED", now_ts if kr_u_px is not None else None, "live_snapshot", "kraken_usdt_usd")
+        peg_warn = any(abs(x - 1.0) > 0.0025 for x in (cb_u_px, kr_u_px) if x is not None)
+        put("spot_flow.stable_peg.usdt_status", "DEPEG_WARNING" if peg_warn else "OK", "label_neutral", "derived:usdt_peg_25bps", "DERIVED", now_ts, "live_snapshot", "usdt_usd_peg")
     counts = count_statuses(bucket)
     if cb_px is None and kr_px is None:
         status = "OFFLINE"

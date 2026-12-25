@@ -39,24 +39,41 @@ def _yahoo_series(raw: Any) -> tuple[list[tuple[int, float]], bool]:
     return ordered, False
 
 
-def _fred_csv_last(raw_bytes: bytes | None) -> tuple[float | None, float | None]:
+def _fred_csv_series(raw_bytes: bytes | None) -> list[tuple[float, float]]:
     if not raw_bytes:
-        return None, None
+        return []
     text = raw_bytes.decode("utf-8", "replace")
     reader = csv.reader(io.StringIO(text))
     header = next(reader, None)
     if not header or len(header) < 2:
-        return None, None
-    last_ts: float | None = None
-    last_val: float | None = None
+        return []
+    out: list[tuple[float, float]] = []
     for row in reader:
         if len(row) < 2 or row[1] in ("", "."):
             continue
         ts = parse_iso_utc(row[0])
         val = num_or_none(row[1])
         if ts is not None and val is not None:
-            last_ts, last_val = ts, val
-    return last_ts, last_val
+            out.append((ts, val))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _fred_csv_last(raw_bytes: bytes | None) -> tuple[float | None, float | None]:
+    ser = _fred_csv_series(raw_bytes)
+    return ser[-1] if ser else (None, None)
+
+
+def _fred_inflation_stats(raw_bytes: bytes | None) -> tuple[float | None, float | None, float | None, float | None]:
+    """Return (latest_ts, mom_pct, yoy_pct, prior_yoy_pct) from a monthly FRED index CSV."""
+    ser = _fred_csv_series(raw_bytes)
+    if not ser:
+        return None, None, None, None
+    ts_c, v_c = ser[-1]
+    mom = round(((v_c / ser[-2][1]) - 1.0) * 100.0, 2) if len(ser) >= 2 and ser[-2][1] else None
+    yoy = round(((v_c / ser[-13][1]) - 1.0) * 100.0, 2) if len(ser) >= 13 and ser[-13][1] else None
+    prior_yoy = round(((ser[-2][1] / ser[-14][1]) - 1.0) * 100.0, 2) if len(ser) >= 14 and ser[-14][1] else None
+    return ts_c, mom, yoy, prior_yoy
 
 
 def collect_onchain_macro(
@@ -96,7 +113,12 @@ def collect_onchain_macro(
             if err:
                 errors.append(f"{k}:{err}")
         # Best-effort short-timeout FRED public CSVs (never blocks build if FRED stalls).
-        for fk, fid in (("fred_dfii10", "DFII10"), ("fred_walcl", "WALCL"), ("fred_tga", "WTREGEN"), ("fred_rrp", "RRPONTSYD"), ("fred_hy", "BAMLH0A0HYM2")):
+        for fk, fid in (
+            ("fred_dfii10", "DFII10"), ("fred_walcl", "WALCL"), ("fred_tga", "WTREGEN"),
+            ("fred_rrp", "RRPONTSYD"), ("fred_hy", "BAMLH0A0HYM2"), ("fred_ecbdfr", "ECBDFR"),
+            ("fred_fed_lo", "DFEDTARL"), ("fred_fed_hi", "DFEDTARU"),
+            ("fred_cpi", "CPIAUCSL"), ("fred_pce", "PCEPI"), ("fred_cpce", "PCEPILFE"),
+        ):
             b, err, dig = fetch_bytes_with_meta(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}", timeout_s=5, max_attempts=1)
             raw[fk] = b
             if dig:
@@ -255,6 +277,23 @@ def collect_onchain_macro(
     put("macro", "macro.fred.rrp_usd_b", rrp_b, "usd_b", "fred.RRPONTSYD", "OBSERVED", rrp_ts, "tradfi_bday", "fred_rrpontsyd")
     put("macro", "macro.fred.net_liquidity_usd_b", net_liq, "usd_b", "derived:WALCL-TGA-RRP", "DERIVED", net_liq_ts, "weekly", "fred_us_net_liquidity")
     put("macro", "macro.fred.hy_oas_pct", round(hy_v, 2) if hy_v is not None else None, "pct", "fred.BAMLH0A0HYM2", "OBSERVED", hy_ts, "tradfi_bday", "fred_hy_oas")
+
+    # B4: Key-free FRED policy rates & inflation actuals (no consensus on free FRED CSV)
+    ecb_ts, ecb_v = _fred_csv_last(raw.get("fred_ecbdfr"))
+    fl_ts, fl_v = _fred_csv_last(raw.get("fred_fed_lo"))
+    fh_ts, fh_v = _fred_csv_last(raw.get("fred_fed_hi"))
+    cpi_ts, cpi_mom, cpi_yoy, cpi_pyoy = _fred_inflation_stats(raw.get("fred_cpi"))
+    pce_ts, _, pce_yoy, _ = _fred_inflation_stats(raw.get("fred_pce"))
+    cpce_ts, _, cpce_yoy, _ = _fred_inflation_stats(raw.get("fred_cpce"))
+    infl_note = ["FRED published actuals; consensus forecasts unavailable on free CSV."]
+    put("macro", "macro.fred.ecb_dfr_pct", round(ecb_v, 2) if ecb_v is not None else None, "pct", "fred.ECBDFR", "OBSERVED", ecb_ts, "tradfi_bday", "fred_ecbdfr")
+    put("macro", "macro.fred.fed_target_lower_pct", round(fl_v, 2) if fl_v is not None else None, "pct", "fred.DFEDTARL", "OBSERVED", fl_ts, "tradfi_bday", "fred_fed_target")
+    put("macro", "macro.fred.fed_target_upper_pct", round(fh_v, 2) if fh_v is not None else None, "pct", "fred.DFEDTARU", "OBSERVED", fh_ts, "tradfi_bday", "fred_fed_target")
+    put("macro", "macro.fred.cpi_mom_pct", cpi_mom, "pct", "derived:fred.CPIAUCSL.mom", "DERIVED", cpi_ts, "monthly", "fred_cpi", notes=infl_note)
+    put("macro", "macro.fred.cpi_yoy_pct", cpi_yoy, "pct", "derived:fred.CPIAUCSL.yoy", "DERIVED", cpi_ts, "monthly", "fred_cpi", notes=infl_note)
+    put("macro", "macro.fred.cpi_prior_yoy_pct", cpi_pyoy, "pct", "derived:fred.CPIAUCSL.prior_yoy", "DERIVED", cpi_ts, "monthly", "fred_cpi", notes=infl_note)
+    put("macro", "macro.fred.pce_yoy_pct", pce_yoy, "pct", "derived:fred.PCEPI.yoy", "DERIVED", pce_ts, "monthly", "fred_pce", notes=infl_note)
+    put("macro", "macro.fred.pce_core_yoy_pct", cpce_yoy, "pct", "derived:fred.PCEPILFE.yoy", "DERIVED", cpce_ts, "monthly", "fred_pce_core", notes=infl_note)
 
     all_m = {**sections["onchain"], **sections["flows"], **sections["macro"]}
     counts = count_statuses(all_m)

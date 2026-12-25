@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import calendar
 import math
+import time
 from typing import Any
 
 from btc_packet_hub.envelope import count_statuses, make_metric, make_spoke_health
 from btc_packet_hub.fetcher import combine_digests, fetch_json_with_meta
-from btc_packet_hub.indicators import book_bands, publish_depth, percentile_rank
+from btc_packet_hub.indicators import book_bands, bs_25d_strikes, publish_depth, percentile_rank
 from btc_packet_hub.timefmt import epoch_seconds, num_or_none
 
 
@@ -61,6 +63,8 @@ def collect_okx_market(
         "spot_books": "https://www.okx.com/api/v5/market/books-full?instId=BTC-USDT&sz=5000",
         "swap_ticker": "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT-SWAP",
         "oi": "https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP",
+        "oi_5m": "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=5m&limit=12",
+        "oi_1h": "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=1H&limit=8",
         "oi_4h": "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=BTC-USDT-SWAP&period=4H&limit=30",
         "funding": "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP",
         "funding_hist": "https://www.okx.com/api/v5/public/funding-rate-history?instId=BTC-USDT-SWAP&limit=100",
@@ -158,6 +162,38 @@ def collect_okx_market(
     put("derivs", "derivs.okx.oi_4h_delta_pct", d4_pct, "pct", "derived:oi_history(4h).delta_1_pct", "DERIVED", oi4_ts, "closed_4h", swap_scope)
     put("derivs", "derivs.okx.oi_24h_delta_btc", d24_btc, "BTC", "derived:oi_history(4h).delta_6", "DERIVED", oi4_ts, "closed_4h", swap_scope)
     put("derivs", "derivs.okx.oi_24h_delta_pct", d24_pct, "pct", "derived:oi_history(4h).delta_6_pct", "DERIVED", oi4_ts, "closed_4h", swap_scope)
+
+    # F4: Closed 5m (for exact 15m delta) and 1H OI deltas (no interpolation!)
+    def _closed_oi_pair(raw_obj: Any, bar_sec: int, span_steps: int) -> tuple[float | None, float | None, float | None, int | None]:
+        rows_i = (raw_obj or {}).get("data") if isinstance(raw_obj, dict) else []
+        tbl: dict[int, tuple[float, float] | None] = {}
+        end_i = int(now_ts) // bar_sec * bar_sec
+        for r in rows_i or []:
+            if isinstance(r, list) and len(r) >= 4:
+                ms_i, b_v, u_v = num_or_none(r[0]), num_or_none(r[2]), num_or_none(r[3])
+                if ms_i is not None and not ms_i % (bar_sec * 1000) and ms_i / 1000 < end_i and b_v is not None and u_v is not None:
+                    t_i = int(ms_i / 1000)
+                    pair = (b_v, u_v)
+                    tbl[t_i] = pair if tbl.get(t_i, pair) == pair else None
+        cur_p = tbl.get(end_i - bar_sec)
+        prv_p = tbl.get(end_i - (span_steps + 1) * bar_sec)
+        if cur_p is None or prv_p is None:
+            return None, None, None, None
+        db = round(cur_p[0] - prv_p[0], 3)
+        du = round(cur_p[1] - prv_p[1], 2)
+        dp = round((db / prv_p[0]) * 100.0, 3) if prv_p[0] > 0 else None
+        return db, du, dp, end_i
+
+    if raw.get("oi_5m") is not None:
+        d15_b, d15_u, d15_p, oi5_ts = _closed_oi_pair(raw.get("oi_5m"), 300, 3)
+        put("derivs", "derivs.okx.oi_15m_delta_btc", d15_b, "BTC", "derived:oi_history(5m).delta_3", "DERIVED", oi5_ts, "closed_15m", swap_scope)
+        put("derivs", "derivs.okx.oi_15m_delta_usd", d15_u, "USD", "derived:oi_history(5m).delta_3_usd", "DERIVED", oi5_ts, "closed_15m", swap_scope)
+        put("derivs", "derivs.okx.oi_15m_delta_pct", d15_p, "pct", "derived:oi_history(5m).delta_3_pct", "DERIVED", oi5_ts, "closed_15m", swap_scope)
+    if raw.get("oi_1h") is not None:
+        d1h_b, d1h_u, d1h_p, oi1h_ts = _closed_oi_pair(raw.get("oi_1h"), 3600, 1)
+        put("derivs", "derivs.okx.oi_1h_delta_btc", d1h_b, "BTC", "derived:oi_history(1h).delta_1", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
+        put("derivs", "derivs.okx.oi_1h_delta_usd", d1h_u, "USD", "derived:oi_history(1h).delta_1_usd", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
+        put("derivs", "derivs.okx.oi_1h_delta_pct", d1h_p, "pct", "derived:oi_history(1h).delta_1_pct", "DERIVED", oi1h_ts, "closed_1h", swap_scope)
 
     # Funding + 100-settlement (~33d) percentile
     fr_list = (raw.get("funding") or {}).get("data") if isinstance(raw.get("funding"), dict) else []
@@ -420,6 +456,96 @@ def collect_deribit_options(
             if "book_summary." in env["source"] and not key.endswith("option_coverage"):
                 env.update(value=None, status="CONFLICT" if conflicts else "MISSING",
                            reason="conflicting_contract" if conflicts else "incomplete_option_chain")
+    elif opt_rows:
+        # T4: Expiry-matched Deribit options (target >=7 DTE vs largest OI separated) + ~25d BS skew
+        def _exp_ts(exp_s: str) -> int | None:
+            try:
+                return calendar.timegm(time.strptime(exp_s, "%d%b%y")) + 8 * 3600
+            except ValueError:
+                return None
+
+        by_exp: dict[str, dict[str, Any]] = {}
+        iv_by_exp: dict[str, list[tuple[float, float, float, str]]] = {}
+        for item in opt_rows:
+            parts = item["instrument_name"].split("-")
+            exp, strike_s, cp = parts[1], parts[2], parts[3]
+            oi_c = float(item["open_interest"])
+            strike = float(strike_s)
+            rec = by_exp.setdefault(exp, {"call_oi": 0.0, "put_oi": 0.0, "strikes": {}})
+            cs, ps = rec["strikes"].get(strike, (0.0, 0.0))
+            if cp == "C":
+                rec["call_oi"] += oi_c
+                rec["strikes"][strike] = (cs + oi_c, ps)
+            else:
+                rec["put_oi"] += oi_c
+                rec["strikes"][strike] = (cs, ps + oi_c)
+            m_iv = num_or_none(item.get("mark_iv"))
+            if m_iv is not None and m_iv > 0:
+                iv_by_exp.setdefault(exp, []).append((strike, m_iv, oi_c, cp))
+
+        ref_opt_ts = p_ts if p_ts is not None else now_ts
+        exps_sorted = sorted((e for e in by_exp if _exp_ts(e) is not None), key=lambda e: _exp_ts(e) or 0)
+        near_ex = next((e for e in exps_sorted if ((_exp_ts(e) or 0) - ref_opt_ts) / 86400.0 >= 7.0), exps_sorted[-1] if exps_sorted else None)
+        reasons_map: dict[str, list[str]] = {}
+        if near_ex:
+            reasons_map.setdefault(near_ex, []).append("target_7dte")
+        if largest_exp:
+            reasons_map.setdefault(largest_exp, []).append("largest_oi")
+        top30 = sorted(
+            ((e, by_exp[e]["call_oi"] + by_exp[e]["put_oi"]) for e in exps_sorted if 0.0 < ((_exp_ts(e) or 0) - ref_opt_ts) / 86400.0 <= 30.5),
+            key=lambda kv: -kv[1],
+        )[:3]
+        for e, _ in top30:
+            reasons_map.setdefault(e, []).append("upcoming_top_oi")
+
+        per_exp_rows: list[list[Any]] = []
+        near_mp = near_pc = near_atm = near_dte = None
+        for e in sorted(reasons_map, key=lambda ex: _exp_ts(ex) or 0):
+            ets = _exp_ts(e)
+            if ets is None:
+                continue
+            dte_v = round((ets - ref_opt_ts) / 86400.0, 1)
+            rec = by_exp[e]
+            c_oi, p_oi = rec["call_oi"], rec["put_oi"]
+            pc_v = round(p_oi / c_oi, 3) if c_oi > 0 else None
+            strikes = sorted(rec["strikes"])
+            mp_v = None
+            if strikes:
+                best_pay = None
+                for settle in strikes:
+                    pay = sum((settle - k) * co for k, (co, _) in rec["strikes"].items() if settle > k and co > 0)
+                    pay += sum((k - settle) * po for k, (_, po) in rec["strikes"].items() if settle < k and po > 0)
+                    if best_pay is None or pay < best_pay:
+                        best_pay = pay
+                        mp_v = round(settle, 2)
+            atm_v = None
+            if idx_px and iv_by_exp.get(e):
+                atm_v = round(min(iv_by_exp[e], key=lambda x: abs(x[0] - idx_px))[1], 2)
+            per_exp_rows.append([e, ets, dte_v, reasons_map[e], round(c_oi, 1), round(p_oi, 1), round(c_oi + p_oi, 1), pc_v, mp_v, atm_v])
+            if e == near_ex:
+                near_mp, near_pc, near_atm, near_dte = mp_v, pc_v, atm_v, dte_v
+
+        put("derivs.deribit.opt_per_expiry_summary", per_exp_rows, "rows", "derived:book_summary.per_expiry", "DERIVED", opt_ts, "live_snapshot", opt_scope,
+            notes=["expiry, expiry_ts, dte, selection_reasons, call_oi, put_oi, total_oi, pc_ratio, max_pain_usd, atm_iv_pct"])
+        put("derivs.deribit.opt_target_7dte_expiry", near_ex, "label_neutral", "derived:book_summary.target_7dte", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+        put("derivs.deribit.opt_target_7dte_max_pain_usd", near_mp, "USD", "derived:book_summary.target_max_pain", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+        put("derivs.deribit.opt_target_7dte_pc_ratio", near_pc, "ratio", "derived:book_summary.target_pc_ratio", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+        put("derivs.deribit.opt_target_7dte_atm_iv", near_atm, "vol_pts", "derived:book_summary.target_atm_iv", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+
+        # ~25-delta BS wing skew on target >=7 DTE expiry
+        if near_ex and idx_px and near_atm and near_dte:
+            pt, ct = bs_25d_strikes(idx_px, near_atm, near_dte)
+            method = "approx_25d_bs"
+            if pt is None or ct is None:
+                pt, ct, method = idx_px * 0.85, idx_px * 1.15, "fixed_15pct_fallback"
+            p_pool = [x for x in iv_by_exp.get(near_ex, []) if x[3] == "P" and x[2] > 0] or [x for x in iv_by_exp.get(near_ex, []) if x[3] == "P"]
+            c_pool = [x for x in iv_by_exp.get(near_ex, []) if x[3] == "C" and x[2] > 0] or [x for x in iv_by_exp.get(near_ex, []) if x[3] == "C"]
+            if p_pool and c_pool:
+                pw = min(p_pool, key=lambda x: abs(x[0] - pt))
+                cw = min(c_pool, key=lambda x: abs(x[0] - ct))
+                put("derivs.deribit.opt_25d_wing_skew_vol_pts", round(pw[1] - cw[1], 2), "vol_pts", "derived:book_summary.skew_25d", "DERIVED", opt_ts, "live_snapshot", opt_scope)
+                put("derivs.deribit.opt_25d_skew_detail", [round(pw[0], 2), round(pw[1], 2), round(pw[2], 1), round(cw[0], 2), round(cw[1], 2), round(cw[2], 1), method], "rows", "derived:book_summary.skew_detail", "DERIVED", opt_ts, "live_snapshot", opt_scope,
+                    notes=["put_strike, put_iv, put_oi, call_strike, call_iv, call_oi, method"])
 
 
     counts = count_statuses(bucket)
