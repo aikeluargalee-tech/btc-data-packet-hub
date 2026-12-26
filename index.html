@@ -154,6 +154,7 @@
     </header>
 
     <div id="error-host"></div>
+    <div id="collection-health-host"></div>
 
     <section aria-labelledby="vp-heading">
       <h2 id="vp-heading">Binance BTCUSDT · Volume profiles · 1h candles</h2>
@@ -816,16 +817,17 @@
         document.getElementById("subtitle").textContent =
           `${packLabel} (${changeTag}) · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics · ${hashShort} · ${pkt.clockNote}`;
 
-        const errHost = document.getElementById("error-host");
-        errHost.textContent = "";
-        const builtMs = Date.parse(pkt.generated_at_utc || "");
-        if (Number.isFinite(builtMs)) {
-          const ageH = (Date.now() - builtMs) / 3600000;
-          if (ageH > 2.0) {
-            const missed = Math.max(1, Math.floor(ageH) - 1);
-            const warn = el("div", "banner err",
-              `COLLECTION DELAYED: packet age is ${ageH.toFixed(1)}h (expected hourly at :41 UTC / :41 SGT; ~${missed} missed interval${missed === 1 ? "" : "s"}). Last build: ${dualFromIso(pkt.generated_at_utc)}.`);
-            errHost.appendChild(warn);
+        const healthHost = document.getElementById("collection-health-host");
+        if (healthHost) {
+          healthHost.replaceChildren();
+          const builtMs = Date.parse(pkt.generated_at_utc || "");
+          if (Number.isFinite(builtMs)) {
+            const ageH = (Date.now() - builtMs) / 3600000;
+            if (ageH > 2.0) {
+              const missed = Math.max(1, Math.floor(ageH) - 1);
+              healthHost.replaceChildren(el("div", "error-box",
+                `COLLECTION DELAYED: packet age is ${ageH.toFixed(1)}h (expected hourly at :41 UTC / :41 SGT; ~${missed} missed interval${missed === 1 ? "" : "s"}). Last build: ${dualFromIso(pkt.generated_at_utc)}.`));
+            }
           }
         }
 
@@ -949,11 +951,19 @@
             /^structure\.binance\.sr\.events\.(15m|1h|4h|1d|1w)\.(log|ended|current)$/.test(k)
           );
         }
-        function slimEnvelope(env) {
+        function mustKeepNotes(mkey, env) {
+          if (!env || typeof env !== "object") return false;
+          if (env.status && env.status !== "OK") return true;
+          if (env.epistemic_class === "ESTIMATED") return true;
+          const kl = String(mkey || "").toLowerCase();
+          return kl.includes("funding") || kl.includes("forecast") || kl.includes("next_funding") || kl.includes("keyhole") || kl.includes("model");
+        }
+        function slimEnvelope(mkey, env) {
           if (!env || typeof env !== "object" || Array.isArray(env)) return env;
           const out = {};
+          const keepNotes = mustKeepNotes(mkey, env);
           for (const [k, v] of Object.entries(env)) {
-            if (k === "notes" || k === "source" || k === "scope" || k === "cadence" || k === "epistemic_class") continue;
+            if (k === "notes" && !keepNotes) continue;
             if (v === null && (k === "reason" || k === "reason_detail")) continue;
             out[k] = v;
           }
@@ -968,17 +978,23 @@
               if (!body || typeof body !== "object") { secs[sn] = body; continue; }
               if (sn === "news" && body.metrics && typeof body.metrics === "object") {
                 const nm = {};
-                for (const [mk, mv] of Object.entries(body.metrics)) nm[mk] = slimEnvelope(mv);
+                for (const [mk, mv] of Object.entries(body.metrics)) nm[mk] = slimEnvelope(mk, mv);
                 secs.news = { ...body, metrics: nm };
               } else {
                 const sm = {};
                 for (const [mk, mv] of Object.entries(body)) {
                   if (sn === "structure" && isBloatedStructureKey(mk)) {
                     const count = Array.isArray(mv && mv.value) ? mv.value.length : (mv && mv.value && typeof mv.value === "object" ? Object.keys(mv.value).length : 0);
-                    sm[mk] = { status: mv && mv.status, omitted: true, omitted_count: count };
+                    sm[mk] = {
+                      status: mv && mv.status,
+                      epistemic_class: mv && mv.epistemic_class,
+                      source: mv && mv.source,
+                      omitted: true,
+                      omitted_count: count,
+                    };
                     omitted.push(mk);
                   } else {
-                    sm[mk] = slimEnvelope(mv);
+                    sm[mk] = slimEnvelope(mk, mv);
                   }
                 }
                 secs[sn] = sm;
@@ -991,8 +1007,12 @@
         }
         compact.compact_llm_mode = {
           enabled: true,
+          representation: "INCOMPLETE_COMPACT_DERIVATIVE",
+          complete_canonical_packet: false,
           omitted_count: omitted.length,
-          note: "Minified LLM-safe copy. Raw VP bins, verbose S/R event logs, raw zone points/sources, metrics_index, and envelope metadata (notes/source/scope/cadence/epistemic_class) omitted to prevent AI chat truncation. Full JSON remains at ./data/master_packet_v1.json.",
+          omitted_keys: omitted,
+          canonical_feed_url: "./data/master_packet_v1.json",
+          note: "Incomplete minified LLM-safe derivative. Preserves epistemic_class, source, scope, cadence, and critical notes (non-OK, ESTIMATED, funding/forecast/model). Omits raw VP bins, verbose S/R event logs, raw zone points/sources, metrics_index, and routine notes to prevent AI chat truncation.",
         };
         return JSON.stringify(compact);
       }
