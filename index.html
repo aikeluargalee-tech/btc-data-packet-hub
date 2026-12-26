@@ -140,6 +140,10 @@
           <span class="copy-tip" id="copy-packet-tip" role="status" aria-live="polite"></span>
         </span>
         <span class="copy-wrap">
+          <button type="button" class="copy-btn copy-btn-secondary" id="copy-compact-json-btn" disabled>Copy Compact JSON (LLM)</button>
+          <span class="copy-tip" id="copy-compact-json-tip" role="status" aria-live="polite"></span>
+        </span>
+        <span class="copy-wrap">
           <button type="button" class="copy-btn copy-btn-secondary" id="copy-json-btn" disabled>Copy JSON</button>
           <span class="copy-tip" id="copy-json-tip" role="status" aria-live="polite"></span>
         </span>
@@ -803,6 +807,7 @@
         document.getElementById("vp-summary").replaceChildren(...profileSummary(pkt).map(line=>el("p","",line)));
         document.getElementById("sr-summary").replaceChildren(...structureSummary(pkt).map(line=>el("p","",line)));
         document.getElementById("copy-packet-btn").disabled = false;
+        document.getElementById("copy-compact-json-btn").disabled = false;
         document.getElementById("copy-json-btn").disabled = false;
         const packLabel = pkt.pack_no !== null && pkt.pack_no !== undefined ? `Pack #${pkt.pack_no}` : "Pack #—";
         document.getElementById("pack-pill").textContent = packLabel;
@@ -810,6 +815,19 @@
         const changeTag = pkt.upstream_unchanged ? "unchanged" : "updated";
         document.getElementById("subtitle").textContent =
           `${packLabel} (${changeTag}) · ${pkt.schema_name} v${pkt.schema_version} · built ${dualFromIso(pkt.generated_at_utc)} · ${Object.keys(pkt.metrics_index || {}).length} metrics · ${hashShort} · ${pkt.clockNote}`;
+
+        const errHost = document.getElementById("error-host");
+        errHost.textContent = "";
+        const builtMs = Date.parse(pkt.generated_at_utc || "");
+        if (Number.isFinite(builtMs)) {
+          const ageH = (Date.now() - builtMs) / 3600000;
+          if (ageH > 2.0) {
+            const missed = Math.max(1, Math.floor(ageH) - 1);
+            const warn = el("div", "banner err",
+              `COLLECTION DELAYED: packet age is ${ageH.toFixed(1)}h (expected hourly at :41 UTC / :41 SGT; ~${missed} missed interval${missed === 1 ? "" : "s"}). Last build: ${dualFromIso(pkt.generated_at_utc)}.`);
+            errHost.appendChild(warn);
+          }
+        }
 
         const hp = document.getElementById("hub-pill");
         hp.textContent = pkt.hub_status;
@@ -919,6 +937,70 @@
       document.getElementById("copy-packet-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy data packet", false, "No packet loaded");
         copyText(e.currentTarget, "Copy data packet", formatAiDataPacket(currentView(lastPacket)), "AI packet copied");
+      });
+      function buildCompactLlmJson(pkt) {
+        const omitKeys = new Set(["metrics_index"]);
+        const omitted = [];
+        function isBloatedStructureKey(k) {
+          return (
+            k.endsWith(".bins") ||
+            k === "structure.binance.sr.zones.points" ||
+            k === "structure.binance.sr.confluence.sources" ||
+            /^structure\.binance\.sr\.events\.(15m|1h|4h|1d|1w)\.(log|ended|current)$/.test(k)
+          );
+        }
+        function slimEnvelope(env) {
+          if (!env || typeof env !== "object" || Array.isArray(env)) return env;
+          const out = {};
+          for (const [k, v] of Object.entries(env)) {
+            if (k === "notes" || k === "source" || k === "scope" || k === "cadence" || k === "epistemic_class") continue;
+            if (v === null && (k === "reason" || k === "reason_detail")) continue;
+            out[k] = v;
+          }
+          return out;
+        }
+        const compact = {};
+        for (const [k, v] of Object.entries(pkt || {})) {
+          if (omitKeys.has(k)) { omitted.push(k); continue; }
+          if (k === "sections" && v && typeof v === "object") {
+            const secs = {};
+            for (const [sn, body] of Object.entries(v)) {
+              if (!body || typeof body !== "object") { secs[sn] = body; continue; }
+              if (sn === "news" && body.metrics && typeof body.metrics === "object") {
+                const nm = {};
+                for (const [mk, mv] of Object.entries(body.metrics)) nm[mk] = slimEnvelope(mv);
+                secs.news = { ...body, metrics: nm };
+              } else {
+                const sm = {};
+                for (const [mk, mv] of Object.entries(body)) {
+                  if (sn === "structure" && isBloatedStructureKey(mk)) {
+                    const count = Array.isArray(mv && mv.value) ? mv.value.length : (mv && mv.value && typeof mv.value === "object" ? Object.keys(mv.value).length : 0);
+                    sm[mk] = { status: mv && mv.status, omitted: true, omitted_count: count };
+                    omitted.push(mk);
+                  } else {
+                    sm[mk] = slimEnvelope(mv);
+                  }
+                }
+                secs[sn] = sm;
+              }
+            }
+            compact.sections = secs;
+          } else {
+            compact[k] = v;
+          }
+        }
+        compact.compact_llm_mode = {
+          enabled: true,
+          omitted_count: omitted.length,
+          note: "Minified LLM-safe copy. Raw VP bins, verbose S/R event logs, raw zone points/sources, metrics_index, and envelope metadata (notes/source/scope/cadence/epistemic_class) omitted to prevent AI chat truncation. Full JSON remains at ./data/master_packet_v1.json.",
+        };
+        return JSON.stringify(compact);
+      }
+
+      document.getElementById("copy-compact-json-btn").addEventListener("click", (e) => {
+        if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy Compact JSON (LLM)", false, "No packet loaded");
+        const compactStr = buildCompactLlmJson(currentView(lastPacket));
+        copyText(e.currentTarget, "Copy Compact JSON (LLM)", compactStr, `Compact JSON copied (${Math.round(compactStr.length / 1024)} KB)`);
       });
       document.getElementById("copy-json-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");
