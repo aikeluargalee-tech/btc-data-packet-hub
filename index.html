@@ -279,8 +279,13 @@
       let allRows = [];
       let lastPacket = null, rawText = "";
       // Mirror config/contract_v1.json. Only the projection is aged.
-      const limits = {ck_model:0.25,live_snapshot:2, closed_15m:1.5, closed_1h:4, closed_4h:10,
-        closed_1d:52, onchain_daily:96, tradfi_bday:120, weekly:240, news_cycle:2};
+      const limits = {
+        "ck_model": 0.25, "live_snapshot": 2,
+        "closed_1m": 0.5, "closed_3m": 0.5, "closed_5m": 0.75,
+        "closed_15m": 1.5, "closed_1h": 4, "closed_4h": 10, "closed_1d": 52,
+        "onchain_daily": 96, "tradfi_bday": 120, "weekly": 240,
+        "monthly": 1800, "news_cycle": 2
+      };
       function currentView(original, now=Date.now()) {
         const p = JSON.parse(JSON.stringify(original));
         const issues = [];
@@ -920,15 +925,60 @@
         copyText(e.currentTarget, "Copy JSON", rawText, "Raw JSON copied");
       });
 
-      document.addEventListener("visibilitychange",()=>{if(!document.hidden && lastPacket) render(lastPacket);});
-      setInterval(()=>{if(lastPacket) render(lastPacket);}, 60000);
-      fetch(`./data/master_packet_v1.json?_cb=${Date.now()}`, { cache: "no-store" })
-        .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-        .then(text=>{rawText=text; render(JSON.parse(text));})
-        .catch((err) => {
-          document.getElementById("error-host").appendChild(el("div", "error-box", `Failed to load data/master_packet_v1.json: ${err.message}`));
-          document.getElementById("subtitle").textContent = "Data feed unavailable";
-        });
+      // Re-age locally each minute, even if the network fails. A visible tab
+      // also checks for a new build every five minutes and on return.
+      let refreshing = false;
+      let lastCheck = 0;
+      async function refreshPacket() {
+        if (refreshing) return;
+        refreshing = true;
+        lastCheck = Date.now();
+        const errors = document.getElementById("error-host");
+        const previous = lastPacket;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+          const response = await fetch(`./data/master_packet_v1.json?_cb=${lastCheck}`, {
+            cache: "no-store", signal: controller.signal
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const text = await response.text();
+          const packet = JSON.parse(text);
+          const built = Date.parse(packet.generated_at_utc);
+          if (packet.schema_name !== "master_packet_v1" || !Number.isFinite(built) ||
+              !packet.sections || !packet.spokes || !packet.metrics_index) {
+            throw new Error("Invalid packet");
+          }
+          if (previous && built < Date.parse(previous.generated_at_utc)) {
+            throw new Error("Received an older build");
+          }
+          render(packet);
+          rawText = text;
+          errors.replaceChildren();
+        } catch (err) {
+          lastPacket = previous;
+          const detail = previous ? "Showing the last loaded packet." : "Data feed unavailable.";
+          errors.replaceChildren(el("div", "error-box", `Refresh failed (${err.message}). ${detail}`));
+          if (previous) render(previous);
+          else document.getElementById("subtitle").textContent = "Data feed unavailable";
+        } finally {
+          clearTimeout(timeout);
+          refreshing = false;
+        }
+      }
+
+      function checkViewer() {
+        if (document.hidden) return;
+        if (lastPacket) render(lastPacket);
+        if (!lastPacket || Date.now() - lastCheck >= 300000) refreshPacket();
+      }
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        if (lastPacket) render(lastPacket);
+        refreshPacket();
+      });
+      setInterval(checkViewer, 60000);
+      refreshPacket();
     })();
   </script>
 </body>
