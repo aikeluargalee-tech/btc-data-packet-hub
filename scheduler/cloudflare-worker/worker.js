@@ -1,4 +1,4 @@
-/** Cloudflare Worker hourly dispatcher for M1 (btc-master-data-packet-hub).
+/** Cloudflare Worker hourly dispatcher for M1 (M1-btc-master-data-packet-hub).
 
 Explicitly prevents sequential duplicate hourly runs across `schedule`,
 `workflow_dispatch`, and external triggers by checking GitHub Actions run
@@ -6,13 +6,13 @@ history for the current UTC hour slot before dispatching.
 
 Secrets required (never commit values):
   - GH_DISPATCH_PAT: fine-grained GitHub PAT scoped strictly to
-    `Actions: Read and write` on `aikeluargalee-tech/btc-master-data-packet-hub`.
+    `Actions: Read and write` on `aikeluargalee-tech/M1-btc-master-data-packet-hub`.
   - MANUAL_RECOVERY_TOKEN (optional): bearer token for authenticated manual
     recovery calls (`POST /dispatch?force=1`).
 */
 
 const OWNER = "aikeluargalee-tech";
-const REPO = "btc-master-data-packet-hub";
+const REPO = "M1-btc-master-data-packet-hub";
 const WORKFLOW = "build.yml";
 const REF = "main";
 const GH_API = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}`;

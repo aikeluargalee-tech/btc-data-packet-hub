@@ -2,10 +2,10 @@
 
 **Document Type:** Technical Architecture & Specification Paper  
 **System:** M1: BTC Master Data Packet Hub & MCP (`master_packet_v1`, v1.0.0)  
-**Repository:** `https://github.com/aikeluargalee-tech/btc-master-data-packet-hub`  
-**Live Viewer:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/`  
-**Live JSON Feed:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json`  
-**Live JSON Schema:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/schema/master_packet_v1.schema.json`  
+**Repository:** `https://github.com/aikeluargalee-tech/M1-btc-master-data-packet-hub`  
+**Live Viewer:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/`  
+**Live JSON Feed:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/data/master_packet_v1.json`  
+**Live JSON Schema:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/schema/master_packet_v1.schema.json`  
 **Date:** 2026-12-22 UTC / 2026-12-22 SGT (UTC+8)  
 **Author:** Aikeluargalee  
 
@@ -13,7 +13,7 @@
 
 ## Abstract
 
-**M1: BTC Master Data Packet Hub & MCP** (`btc-master-data-packet-hub`) is a standalone, zero-API-key, pure Python 3 standard-library telemetry collector, normalizer, static GitHub Pages viewer, and read-only Model Context Protocol (MCP) facade for Bitcoin market, derivatives, network, on-chain, macro, and regulatory/technical RSS feeds. Designed as the canonical data packet backbone (`master_packet_v1`) for downstream analytical workflows and AI prompts, M1 separates *data acquisition and normalization* from *discretionary interpretation*. Every metric emitted by M1 is enclosed in a strict envelope recording value, unit, source, epistemic classification (`OBSERVED`, `DERIVED`, or `ESTIMATED`), dual `UTC` and `SGT (UTC+8)` timestamps, age in hours, and fail-closed health status (`OK`, `STALE`, `MISSING`, or `CONFLICT`). M1 prohibits silent vendor averaging, missing-value zero substitution, judgemental market labels inside telemetry, and dependence on external intermediate dashboard projects.
+**M1: BTC Master Data Packet Hub & MCP** (`M1-btc-master-data-packet-hub`) is a standalone, zero-API-key, pure Python 3 standard-library telemetry collector, normalizer, static GitHub Pages viewer, and read-only Model Context Protocol (MCP) facade for Bitcoin market, derivatives, network, on-chain, macro, and regulatory/technical RSS feeds. Designed as the canonical data packet backbone (`master_packet_v1`) for downstream analytical workflows and AI prompts, M1 separates *data acquisition and normalization* from *discretionary interpretation*. Every metric emitted by M1 is enclosed in a strict envelope recording value, unit, source, epistemic classification (`OBSERVED`, `DERIVED`, or `ESTIMATED`), dual `UTC` and `SGT (UTC+8)` timestamps, age in hours, and fail-closed health status (`OK`, `STALE`, `MISSING`, or `CONFLICT`). M1 prohibits silent vendor averaging, missing-value zero substitution, judgemental market labels inside telemetry, and dependence on external intermediate dashboard projects.
 
 ---
 

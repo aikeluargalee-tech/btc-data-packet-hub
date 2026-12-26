@@ -1,6 +1,6 @@
 # AGENTS.md — M1: BTC Master Data Packet Hub & MCP
 
-This repository (`btc-master-data-packet-hub`) is **M1: BTC Master Data Packet Hub & MCP** — a standalone, zero-API-key, pure Python 3 standard-library BTC telemetry collector, normalizer (`master_packet_v1`, 339 indexed metrics as of Pack #21+), static GitHub Pages viewer (`index.html`), and Phase 2 read-only `stdio` MCP facade.
+This repository (`M1-btc-master-data-packet-hub`) is **M1: BTC Master Data Packet Hub & MCP** — a standalone, zero-API-key, pure Python 3 standard-library BTC telemetry collector, normalizer (`master_packet_v1`, 339 indexed metrics as of Pack #21+), static GitHub Pages viewer (`index.html`), and Phase 2 read-only `stdio` MCP facade.
 
 Full architecture and history live in `docs/PAPER.md`, `docs/CODEX_HANDOVER.md`, `docs/ZONES.md`, `docs/LEVELS.md`, `docs/INTERACTIONS.md`, and `docs/CONFLUENCE.md`.
 

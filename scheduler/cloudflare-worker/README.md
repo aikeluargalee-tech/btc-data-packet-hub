@@ -2,12 +2,12 @@
 
 > **Status:** Ready to deploy (**not yet activated**). Do not deploy until owner approves.
 
-Calls GitHub Actions `workflow_dispatch` on `aikeluargalee-tech/btc-master-data-packet-hub` (`build.yml`, `main`) every hour at `:41 UTC` (`:41 SGT`). Explicitly prevents **sequential duplicate hourly runs** across `schedule`, `workflow_dispatch`, and external triggers by inspecting GitHub Actions run history for the current `YYYY-MM-DDTHH` UTC hour before dispatching.
+Calls GitHub Actions `workflow_dispatch` on `aikeluargalee-tech/M1-btc-master-data-packet-hub` (`build.yml`, `main`) every hour at `:41 UTC` (`:41 SGT`). Explicitly prevents **sequential duplicate hourly runs** across `schedule`, `workflow_dispatch`, and external triggers by inspecting GitHub Actions run history for the current `YYYY-MM-DDTHH` UTC hour before dispatching.
 
 ## 1. Security Controls (Least Privilege)
 1. Create a **fine-grained GitHub PAT**:
    - **Resource owner:** `aikeluargalee-tech`
-   - **Repository access:** Only select `btc-master-data-packet-hub`
+   - **Repository access:** Only select `M1-btc-master-data-packet-hub`
    - **Permissions:** `Actions: Read and write` (no `Contents`, `Metadata` read-only, no admin)
    - **Expiration:** Set rotation reminder (e.g., 90 days)
 2. Store credentials strictly as encrypted Cloudflare Worker secrets (never commit to Git).

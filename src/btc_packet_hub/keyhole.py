@@ -14,7 +14,7 @@ from .timefmt import is_finite_number, to_iso_utc, to_iso_sgt
 KEY = "derivs.cryptokeyhole.btc_model"
 URL = "https://cryptokeyhole.com/bitcoin-liquidation-heatmap/"
 LICENSE = "https://creativecommons.org/licenses/by/4.0/"
-UA = "M1-BTC-Packet/1.0 (+https://github.com/aikeluargalee-tech/btc-master-data-packet-hub)"
+UA = "M1-BTC-Packet/1.0 (+https://github.com/aikeluargalee-tech/M1-btc-master-data-packet-hub)"
 SCOPE = "BTC perpetual OI model (Binance, Bybit, Bitget, OKX), within ±15%"
 SOURCE = "cryptokeyhole:" + URL
 

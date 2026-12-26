@@ -1,16 +1,16 @@
 # Codex Handover — M1: BTC Master Data Packet Hub & MCP
 
 **Handover Date:** 2026-12-23 UTC / 2026-12-23 SGT (UTC+8)  
-**Repository:** `https://github.com/aikeluargalee-tech/btc-master-data-packet-hub` (`main`)  
-**GitHub Pages Viewer:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/`  
-**Live JSON Feed:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/data/master_packet_v1.json`  
-**Live JSON Schema:** `https://aikeluargalee-tech.github.io/btc-master-data-packet-hub/schema/master_packet_v1.schema.json`  
+**Repository:** `https://github.com/aikeluargalee-tech/M1-btc-master-data-packet-hub` (`main`)  
+**GitHub Pages Viewer:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/`  
+**Live JSON Feed:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/data/master_packet_v1.json`  
+**Live JSON Schema:** `https://aikeluargalee-tech.github.io/M1-btc-master-data-packet-hub/schema/master_packet_v1.schema.json`  
 
 ---
 
 ## 1. Mission & Identity
 
-**M1: BTC Master Data Packet Hub & MCP** (`btc-master-data-packet-hub`) is the standalone canonical BTC telemetry backbone (`master_packet_v1`, schema `1.0.0`). Its job is to fetch primary public data directly (with zero API keys and zero upstream project dependencies), normalize every metric into a strict fail-closed envelope, publish hourly snapshots via GitHub Actions to GitHub Pages with a one-click **Copy data packet** UI, and expose a thin read-only `stdio` MCP facade for AI clients.
+**M1: BTC Master Data Packet Hub & MCP** (`M1-btc-master-data-packet-hub`) is the standalone canonical BTC telemetry backbone (`master_packet_v1`, schema `1.0.0`). Its job is to fetch primary public data directly (with zero API keys and zero upstream project dependencies), normalize every metric into a strict fail-closed envelope, publish hourly snapshots via GitHub Actions to GitHub Pages with a one-click **Copy data packet** UI, and expose a thin read-only `stdio` MCP facade for AI clients.
 
 Downstream workflows pair a master analytical prompt with M1's standardized data packet rather than embedding scraping logic or opinionated labels inside the data layer.
 
@@ -19,7 +19,7 @@ Downstream workflows pair a master analytical prompt with M1's standardized data
 ## 2. Repository Map
 
 ```text
-btc-master-data-packet-hub/
+M1-btc-master-data-packet-hub/
 ├── AGENTS.md                                  # Codex repo-level operating rules
 ├── README.md                                  # Quickstart, feeds, rules
 ├── pyproject.toml                             # Pure stdlib core; [mcp] & [dev] extras

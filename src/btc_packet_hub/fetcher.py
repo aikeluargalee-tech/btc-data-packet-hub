@@ -22,7 +22,7 @@ MAX_RESPONSE_BYTES = 8_000_000
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_S = 0.5
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
-USER_AGENT = "M1-BTC-Master-Packet-Hub/1.0 (+https://github.com/aikeluargalee-tech/btc-master-data-packet-hub)"
+USER_AGENT = "M1-BTC-Master-Packet-Hub/1.0 (+https://github.com/aikeluargalee-tech/M1-btc-master-data-packet-hub)"
 
 
 def validate_public_https_url(url: str | None) -> tuple[bool, str | None]:
