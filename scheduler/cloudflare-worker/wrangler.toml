@@ -1,0 +1,6 @@
+name = "m1-btc-packet-dispatcher"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["41 * * * *"]

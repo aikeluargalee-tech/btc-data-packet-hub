@@ -947,7 +947,10 @@
           return (
             k.endsWith(".bins") ||
             k === "structure.binance.sr.zones.points" ||
+            k === "structure.binance.sr.zones.bounds" ||
+            k === "structure.binance.sr.zones.previous" ||
             k === "structure.binance.sr.confluence.sources" ||
+            k.startsWith("structure.binance.sr.confluence.trace_") ||
             /^structure\.binance\.sr\.events\.(15m|1h|4h|1d|1w)\.(log|ended|current)$/.test(k)
           );
         }
@@ -958,14 +961,55 @@
           const kl = String(mkey || "").toLowerCase();
           return kl.includes("funding") || kl.includes("forecast") || kl.includes("next_funding") || kl.includes("keyhole") || kl.includes("model");
         }
-        function slimEnvelope(mkey, env) {
+        const internFields = new Set(["source", "scope", "cadence", "epistemic_class", "unit", "as_of_utc", "as_of_sgt", "expires_utc", "expires_sgt"]);
+        const freq = Object.fromEntries([...internFields].map((f) => [f, new Map()]));
+        function countStrings(env) {
+          if (!env || typeof env !== "object" || Array.isArray(env)) return;
+          for (const f of internFields) {
+            const v = env[f];
+            if (typeof v === "string" && v) freq[f].set(v, (freq[f].get(v) || 0) + 1);
+          }
+        }
+        for (const [sn, body] of Object.entries((pkt && pkt.sections) || {})) {
+          const map = sn === "news" ? (body && body.metrics) : body;
+          if (map && typeof map === "object") {
+            for (const mv of Object.values(map)) countStrings(mv);
+          }
+        }
+        const legend = {};
+        const revMap = {};
+        for (const f of internFields) {
+          legend[f] = {};
+          revMap[f] = new Map();
+          let n = 0;
+          for (const [val, cnt] of freq[f].entries()) {
+            // Only intern strings repeated enough that legend key saves bytes
+            if (cnt >= 2 && val.length > 4) {
+              const id = `~${(n++).toString(36)}`;
+              revMap[f].set(val, id);
+              legend[f][id] = val;
+            }
+          }
+          if (n === 0) delete legend[f];
+        }
+        function intern(field, val) {
+          if (typeof val !== "string" || !val) return val;
+          return revMap[field].has(val) ? revMap[field].get(val) : val;
+        }
+        function slimEnvelope(mkey, env, omitValue) {
           if (!env || typeof env !== "object" || Array.isArray(env)) return env;
           const out = {};
           const keepNotes = mustKeepNotes(mkey, env);
           for (const [k, v] of Object.entries(env)) {
+            if (omitValue && k === "value") continue;
             if (k === "notes" && !keepNotes) continue;
             if (v === null && (k === "reason" || k === "reason_detail")) continue;
-            out[k] = v;
+            out[k] = internFields.has(k) ? intern(k, v) : v;
+          }
+          if (omitValue) {
+            const count = Array.isArray(env.value) ? env.value.length : (env.value && typeof env.value === "object" ? Object.keys(env.value).length : 0);
+            out.omitted = true;
+            out.omitted_count = count;
           }
           return out;
         }
@@ -978,23 +1022,16 @@
               if (!body || typeof body !== "object") { secs[sn] = body; continue; }
               if (sn === "news" && body.metrics && typeof body.metrics === "object") {
                 const nm = {};
-                for (const [mk, mv] of Object.entries(body.metrics)) nm[mk] = slimEnvelope(mk, mv);
+                for (const [mk, mv] of Object.entries(body.metrics)) nm[mk] = slimEnvelope(mk, mv, false);
                 secs.news = { ...body, metrics: nm };
               } else {
                 const sm = {};
                 for (const [mk, mv] of Object.entries(body)) {
                   if (sn === "structure" && isBloatedStructureKey(mk)) {
-                    const count = Array.isArray(mv && mv.value) ? mv.value.length : (mv && mv.value && typeof mv.value === "object" ? Object.keys(mv.value).length : 0);
-                    sm[mk] = {
-                      status: mv && mv.status,
-                      epistemic_class: mv && mv.epistemic_class,
-                      source: mv && mv.source,
-                      omitted: true,
-                      omitted_count: count,
-                    };
+                    sm[mk] = slimEnvelope(mk, mv, true);
                     omitted.push(mk);
                   } else {
-                    sm[mk] = slimEnvelope(mk, mv);
+                    sm[mk] = slimEnvelope(mk, mv, false);
                   }
                 }
                 secs[sn] = sm;
@@ -1005,6 +1042,10 @@
             compact[k] = v;
           }
         }
+        compact.meta_legend = {
+          note: "Lossless legend: values starting with '~' in source/scope/cadence/epistemic_class/unit/as_of_utc/as_of_sgt/expires_utc/expires_sgt resolve here.",
+          ...legend,
+        };
         compact.compact_llm_mode = {
           enabled: true,
           representation: "INCOMPLETE_COMPACT_DERIVATIVE",
@@ -1012,7 +1053,7 @@
           omitted_count: omitted.length,
           omitted_keys: omitted,
           canonical_feed_url: "./data/master_packet_v1.json",
-          note: "Incomplete minified LLM-safe derivative. Preserves epistemic_class, source, scope, cadence, and critical notes (non-OK, ESTIMATED, funding/forecast/model). Omits raw VP bins, verbose S/R event logs, raw zone points/sources, metrics_index, and routine notes to prevent AI chat truncation.",
+          note: "Incomplete minified LLM-safe derivative. Losslessly deduplicates repeated metadata & ISO timestamps via meta_legend; preserves observation timestamps (UTC/SGT) and critical notes (non-OK, ESTIMATED, funding/forecast/model) even on omitted values. Omits raw VP bins, verbose S/R event logs, raw zone points/bounds/previous, confluence sources/traces, metrics_index, and routine notes.",
         };
         return JSON.stringify(compact);
       }
@@ -1020,7 +1061,8 @@
       document.getElementById("copy-compact-json-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy Compact JSON (LLM)", false, "No packet loaded");
         const compactStr = buildCompactLlmJson(currentView(lastPacket));
-        copyText(e.currentTarget, "Copy Compact JSON (LLM)", compactStr, `Compact JSON copied (${Math.round(compactStr.length / 1024)} KB)`);
+        const kb = (new TextEncoder().encode(compactStr).length / 1024).toFixed(1);
+        copyText(e.currentTarget, "Copy Compact JSON (LLM)", compactStr, `Compact JSON copied (${kb} KiB UTF-8)`);
       });
       document.getElementById("copy-json-btn").addEventListener("click", (e) => {
         if (!lastPacket) return reportCopyStatus(e.currentTarget, "Copy JSON", false, "No packet loaded");

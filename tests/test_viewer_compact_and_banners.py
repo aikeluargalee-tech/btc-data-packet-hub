@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = ROOT / "index.html"
 PACKET_JSON = ROOT / "data" / "master_packet_v1.json"
+WORKER_JS = ROOT / "scheduler" / "cloudflare-worker" / "worker.js"
 
 
 def _extract_main_script() -> str:
@@ -36,59 +37,108 @@ def test_separate_hosts_exist_in_html() -> None:
     assert 'id="collection-health-host"' in html
 
 
-def test_compact_json_preserves_metadata_and_marks_incomplete() -> None:
+def test_worker_js_syntax_valid() -> None:
+    res = subprocess.run(["node", "--check", str(WORKER_JS)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+
+def test_compact_json_after_current_view_utf8_and_legend_roundtrip() -> None:
+    """Runs the exact clipboard pipeline buildCompactLlmJson(currentView(pkt)) and verifies UTF-8 size & lossless legend."""
     js = _extract_main_script()
-    m = re.search(r"(function buildCompactLlmJson\(pkt\) \{.*?\n      \})", js, re.S)
-    assert m, "buildCompactLlmJson not found"
-    script = (
-        m.group(1)
+    patched = js.replace(
+        "refreshPacket();\n    })();",
+        "global.__buildCompact = buildCompactLlmJson; global.__currentView = currentView;\n    })();",
+    )
+    assert "global.__buildCompact = buildCompactLlmJson;" in patched
+    harness = r"""
+function makeEl(tag, cls = "", text = "") {
+  return {
+    tagName: tag.toUpperCase(), className: cls, textContent: text,
+    children: [], options: [], value: "", disabled: false,
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {}, appendChild(ch) { this.children.push(ch); return ch; },
+    replaceChildren(...els) { this.children = els; this.textContent = els.map(e => e.textContent || "").join(" "); },
+    setAttribute() {}, getAttribute() { return ""; }, focus() {}, querySelectorAll() { return []; },
+  };
+}
+const nodes = {};
+const getNode = (id) => (nodes[id] ||= makeEl("div"));
+global.document = {
+  hidden: false, getElementById: getNode,
+  createElement: (t) => makeEl(t), createDocumentFragment: () => makeEl("fragment"),
+  addEventListener() {}, querySelectorAll() { return []; },
+};
+global.setInterval = () => 1;
+global.setTimeout = () => 1;
+global.clearTimeout = () => {};
+global.window = {};
+"""
+    runner = (
+        harness
+        + patched
         + f"""
 const fs = require("fs");
-const pkt = JSON.parse(fs.readFileSync({json.dumps(str(PACKET_JSON))}, "utf8"));
-const out = buildCompactLlmJson(pkt);
-const c = JSON.parse(out);
-const derivs = c.sections.derivs || {{}};
-const fundingKeys = Object.keys(derivs).filter(k => k.toLowerCase().includes("funding"));
-const missingEpi = [];
-for (const [sn, body] of Object.entries(c.sections)) {{
-  const map = sn === "news" ? body.metrics : body;
-  for (const [mk, mv] of Object.entries(map || {{}})) {{
-    if (mv && typeof mv === "object" && !mv.epistemic_class) missingEpi.push(mk);
-  }}
-}}
-const nonOkNotesLost = [];
-for (const [sn, body] of Object.entries(pkt.sections)) {{
-  const origMap = sn === "news" ? body.metrics : body;
-  const compMap = sn === "news" ? c.sections.news.metrics : c.sections[sn];
-  for (const [mk, mv] of Object.entries(origMap || {{}})) {{
-    if (mv && mv.status && mv.status !== "OK" && Array.isArray(mv.notes) && mv.notes.length) {{
-      if (!compMap[mk] || !Array.isArray(compMap[mk].notes) || compMap[mk].notes.length !== mv.notes.length) {{
-        nonOkNotesLost.push(mk);
+const rawPkt = JSON.parse(fs.readFileSync({json.dumps(str(PACKET_JSON))}, "utf8"));
+const builtMs = Date.parse(rawPkt.generated_at_utc);
+const results = {{}};
+for (const [label, offsetH] of [["fresh", 0.1], ["stale_6h", 6.0]]) {{
+  Date.now = () => builtMs + offsetH * 3600000;
+  const view = global.__currentView(rawPkt);
+  const out = global.__buildCompact(view);
+  const utf8Bytes = new TextEncoder().encode(out).length;
+  const c = JSON.parse(out);
+  const L = c.meta_legend;
+  let roundtripMismatches = 0;
+  let omittedMissingMeta = 0;
+  let nonOkNotesLost = 0;
+  for (const [sn, body] of Object.entries(view.sections)) {{
+    const origMap = sn === "news" ? body.metrics : body;
+    const compMap = sn === "news" ? c.sections.news.metrics : c.sections[sn];
+    for (const [mk, orig] of Object.entries(origMap || {{}})) {{
+      const comp = compMap[mk];
+      if (!comp || typeof comp !== "object") continue;
+      for (const f of ["source", "scope", "cadence", "epistemic_class", "unit", "as_of_utc", "as_of_sgt"]) {{
+        if (typeof orig[f] === "string" && orig[f]) {{
+          const raw = comp[f];
+          const resolved = (typeof raw === "string" && raw.startsWith("~") && L[f]) ? L[f][raw] : raw;
+          if (resolved !== orig[f]) roundtripMismatches++;
+        }}
+      }}
+      if (comp.omitted) {{
+        if (!comp.as_of_utc || !comp.as_of_sgt || !comp.scope || !comp.cadence || !comp.epistemic_class || !comp.source) {{
+          omittedMissingMeta++;
+        }}
+      }}
+      if (orig.status && orig.status !== "OK" && Array.isArray(orig.notes) && orig.notes.length) {{
+        if (!Array.isArray(comp.notes) || comp.notes.length !== orig.notes.length) nonOkNotesLost++;
       }}
     }}
   }}
+  results[label] = {{
+    utf8Bytes,
+    kib: +(utf8Bytes / 1024).toFixed(1),
+    representation: c.compact_llm_mode.representation,
+    complete_canonical_packet: c.compact_llm_mode.complete_canonical_packet,
+    omitted_count: c.compact_llm_mode.omitted_count,
+    roundtripMismatches,
+    omittedMissingMeta,
+    nonOkNotesLost,
+    hub_status: c.hub_status,
+  }};
 }}
-console.log(JSON.stringify({{
-  bytes: out.length,
-  representation: c.compact_llm_mode.representation,
-  complete_canonical_packet: c.compact_llm_mode.complete_canonical_packet,
-  omitted_count: c.compact_llm_mode.omitted_count,
-  omitted_keys_len: c.compact_llm_mode.omitted_keys.length,
-  has_metrics_index: "metrics_index" in c,
-  missing_epi_count: missingEpi.length,
-  non_ok_notes_lost: nonOkNotesLost,
-  funding_keys: fundingKeys.map(k => [k, derivs[k].epistemic_class, Boolean(derivs[k].source), Boolean(derivs[k].scope)]),
-}}));
+console.log(JSON.stringify(results));
 """
     )
-    info = _run_node(script)
-    assert info["representation"] == "INCOMPLETE_COMPACT_DERIVATIVE"
-    assert info["complete_canonical_packet"] is False
-    assert info["has_metrics_index"] is False
-    assert info["omitted_count"] == info["omitted_keys_len"] and info["omitted_count"] > 0
-    assert info["missing_epi_count"] == 0
-    assert info["non_ok_notes_lost"] == []
-    assert info["funding_keys"] and all(e[1] and e[2] for e in info["funding_keys"])
+    res = _run_node(runner)
+    for label in ("fresh", "stale_6h"):
+        r = res[label]
+        assert r["representation"] == "INCOMPLETE_COMPACT_DERIVATIVE"
+        assert r["complete_canonical_packet"] is False
+        assert r["roundtripMismatches"] == 0
+        assert r["omittedMissingMeta"] == 0
+        assert r["nonOkNotesLost"] == 0
+        limit = 180000 if label == "fresh" else 205000
+        assert r["utf8Bytes"] < limit, f"{label} compact UTF-8 size {r['utf8Bytes']} B >= {limit} B"
 
 
 def test_banner_isolation_and_refresh_lifecycle_in_js() -> None:
@@ -156,10 +206,10 @@ const stalePkt = { ...basePkt, generated_at_utc: "2026-12-26T06:00:00Z", generat
 const freshPkt = { ...basePkt, pack_no: 31, generated_at_utc: "2026-12-26T09:30:00Z", generated_at_sgt: "2026-12-26T17:30:00+08:00" };
 
 const queue = [
-  { ok: true, status: 200, text: JSON.stringify(stalePkt) },   // 1. Initial stale load
-  { ok: true, status: 200, text: JSON.stringify(stalePkt) },   // 2. Refresh still stale
-  { ok: false, status: 503, text: "" },                        // 3. HTTP 503 with previous packet
-  { ok: true, status: 200, text: JSON.stringify(freshPkt) },   // 4. Recovery with fresh packet
+  { ok: true, status: 200, text: JSON.stringify(stalePkt) },
+  { ok: true, status: 200, text: JSON.stringify(stalePkt) },
+  { ok: false, status: 503, text: "" },
+  { ok: true, status: 200, text: JSON.stringify(freshPkt) },
 ];
 let callIdx = 0;
 global.fetch = async () => {
@@ -167,7 +217,6 @@ global.fetch = async () => {
   return { ok: item.ok, status: item.status, text: async () => item.text };
 };
 """
-    # Expose refreshPacket for deterministic sequential checks inside the IIFE
     patched = js.replace(
         "refreshPacket();\n    })();",
         "global.__refresh = refreshPacket;\n    })();",
@@ -178,24 +227,20 @@ global.fetch = async () => {
         + patched
         + """
 (async () => {
-  await global.__refresh(); // 1. initial stale load
+  await global.__refresh();
   const s1 = { err: getNode("error-host").textContent, health: getNode("collection-health-host").textContent };
-  await global.__refresh(); // 2. successful refresh returning stale data
+  await global.__refresh();
   const s2 = { err: getNode("error-host").textContent, health: getNode("collection-health-host").textContent };
-  await global.__refresh(); // 3. HTTP 503 with previous packet
+  await global.__refresh();
   const s3 = { err: getNode("error-host").textContent, health: getNode("collection-health-host").textContent };
-  await global.__refresh(); // 4. recovery with fresh packet
+  await global.__refresh();
   const s4 = { err: getNode("error-host").textContent, health: getNode("collection-health-host").textContent };
   console.log(JSON.stringify({ s1, s2, s3, s4 }));
 })();
 """
     )
     res = _run_node(runner)
-    # 1. Initial stale load: health warns, error empty
     assert "COLLECTION DELAYED" in res["s1"]["health"] and res["s1"]["err"] == ""
-    # 2. Successful refresh returning stale data: health persists, error empty
     assert "COLLECTION DELAYED" in res["s2"]["health"] and res["s2"]["err"] == ""
-    # 3. HTTP 503 with previous stale packet: BOTH banners persist!
     assert "HTTP 503" in res["s3"]["err"] and "COLLECTION DELAYED" in res["s3"]["health"]
-    # 4. Recovery with fresh packet: BOTH banners clear!
     assert res["s4"]["err"] == "" and res["s4"]["health"] == ""
